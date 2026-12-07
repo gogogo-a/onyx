@@ -3,16 +3,16 @@
 ``_REGISTRY`` is the single source of truth: one provider per built-in skill,
 one of two kinds —
 
-- ``SeededBuiltInProvider``: a plain built-in skill whose ``skill`` rows are
-  owned by Alembic migrations.
+- ``PlainBuiltInProvider``: a built-in skill that every user gets while it is
+  available.
 - ``ExternalAppBuiltInProvider``: a built-in skill backed by a connectable
-  ``ExternalAppType``; rows are created on demand when an admin adds the app
-  (``onyx.db.external_app.associate_built_in_skill__no_commit``).
+  ``ExternalAppType``; a user gets it with an integration of that app
+  (``onyx.db.app_skill``).
 
-Both render through the identical disk-backed push path; the kind only governs
-how the ``skill`` row comes to exist and whether an ``app_type`` connects to it.
-Per-user availability of an external-app skill is gated on credentials by the
-sandbox-injection query, not here.
+A built-in needs no database row: its id (``BuiltInSkillDefinition.id``), name
+and description come from this registry and its files. Both kinds render
+through the identical disk-backed push path; the kind only governs whether an
+``app_type`` connects to it.
 
 Everything else is derived from the registry, which validates at import that no
 two providers share a ``skill_id`` or an ``app_type``. Adding a built-in skill
@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import Final, Literal
+from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, computed_field, model_validator
 from sqlalchemy.orm import Session
@@ -54,6 +55,11 @@ def iter_builtin_skill_files(source_dir: Path) -> Iterator[Path]:
 
 def _always_available(_: Session) -> bool:
     return True
+
+
+# A built-in's id is derived from its skill id, so it is the same on every
+# tenant and deploy. Never change the namespace: saved chats hold the ids.
+_BUILT_IN_ID_NAMESPACE: Final = UUID("b7e46d04-7541-4c60-b638-49b09c59e70c")
 
 
 class BuiltInPluginSkill(BaseModel):
@@ -116,10 +122,23 @@ class BuiltInSkillDefinition(BaseModel):
     is_available: Callable[[Session], bool] = _always_available
     unavailable_reason: str | None = None
 
+    @property
+    def id(self) -> UUID:
+        return uuid5(_BUILT_IN_ID_NAMESPACE, self.built_in_skill_id)
+
+    @property
+    def name(self) -> str:
+        return self.built_in_skill_id
+
     @computed_field
     @property
     def source_dir(self) -> Path:
         return BUILTIN_SKILLS_PATH / self.built_in_skill_id
+
+    @property
+    def description(self) -> str:
+        """Its first skill's: a one-skill built-in's own description."""
+        return self.skills[0].description
 
     @property
     def skills(self) -> tuple[BuiltInPluginSkill, ...]:
@@ -152,10 +171,10 @@ class BuiltInProvider(BaseModel):
         )
 
 
-class SeededBuiltInProvider(BuiltInProvider):
-    """A plain built-in skill whose rows are seeded/managed by migrations."""
+class PlainBuiltInProvider(BuiltInProvider):
+    """A built-in skill that every user gets while it is available."""
 
-    kind: Literal["seeded"] = "seeded"
+    kind: Literal["plain"] = "plain"
 
 
 class ExternalAppBuiltInProvider(BuiltInProvider):
@@ -171,7 +190,7 @@ class ExternalAppBuiltInProvider(BuiltInProvider):
         return self
 
 
-BuiltInProviderEntry = SeededBuiltInProvider | ExternalAppBuiltInProvider
+BuiltInProviderEntry = PlainBuiltInProvider | ExternalAppBuiltInProvider
 
 
 class BuiltInSkillRegistry:
@@ -223,8 +242,8 @@ class BuiltInSkillRegistry:
 
 _REGISTRY: Final = BuiltInSkillRegistry(
     providers=(
-        SeededBuiltInProvider(skill_id="pptx"),
-        SeededBuiltInProvider(
+        PlainBuiltInProvider(skill_id="pptx"),
+        PlainBuiltInProvider(
             skill_id="image-generation",
             is_available=is_image_generation_configured,
             unavailable_reason=(
@@ -232,8 +251,8 @@ _REGISTRY: Final = BuiltInSkillRegistry(
                 "one up at /admin/configuration/image-generation."
             ),
         ),
-        SeededBuiltInProvider(skill_id="company-search"),
-        SeededBuiltInProvider(
+        PlainBuiltInProvider(skill_id="company-search"),
+        PlainBuiltInProvider(
             skill_id="browser",
             is_available=lambda _: ENABLE_BROWSER,
             unavailable_reason="Browser runtime is not enabled for this deployment.",
@@ -266,9 +285,8 @@ BUILT_IN_SKILLS: Final[dict[str, BuiltInSkillDefinition]] = (
 EXTERNAL_APP_BUILT_IN_SKILL_IDS: Final[dict[ExternalAppType, str]] = (
     _REGISTRY.external_app_skill_ids
 )
-# Inverse of the above: ``built_in_skill_id -> app_type``. Lets the skill push
-# path go from a ``Skill`` row's ``built_in_skill_id`` back to the provider
-# catalog without touching the DB. Skill ids are unique, so the inverse is too.
+# Inverse of the above: ``built_in_skill_id -> app_type``. Skill ids are unique,
+# so the inverse is too.
 EXTERNAL_APP_SKILL_ID_TO_APP_TYPE: Final[dict[str, ExternalAppType]] = {
     skill_id: app_type for app_type, skill_id in EXTERNAL_APP_BUILT_IN_SKILL_IDS.items()
 }
@@ -287,9 +305,6 @@ def built_in_skills_usage() -> SkillUsage:
     return SkillUsage(
         bytes=sum(path.stat().st_size for path in paths), files=len(paths)
     )
-
-
-RETIRED_BUILT_IN_SKILL_IDS: Final[frozenset[str]] = frozenset({"craft-documentation"})
 
 
 # Each must run in the chat VM without Onyx API access and have no template:
