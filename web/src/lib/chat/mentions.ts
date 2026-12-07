@@ -10,9 +10,9 @@ import { SEARCH_PARAM_NAMES } from "@/app/app/services/searchParams";
 /** Opens the chat's `@` menu; a picked mention shows as `@name` in the text. */
 export const MENTION_TRIGGER = "@";
 
-/** The `@` menu's match: the skills whose full name or last `:` segment
- * starts with the query, ignoring case. `@rev` and `@review-kit:` both find
- * `review-kit:review`. */
+/** The `@` menu's match: the skills whose name, read from the start of any
+ * `:` segment, starts with the query, ignoring case. `@deep`, `@run` and
+ * `@onyx:deep` all find `onyx:deep-research:run`. */
 export function filterMentionEntries(
   entries: PickerSections,
   query: string
@@ -21,10 +21,9 @@ export function filterMentionEntries(
   return {
     ...entries,
     skills: entries.skills.filter((skill) => {
-      const name = skill.name.toLowerCase();
-      return (
-        name.startsWith(prefix) ||
-        name.slice(name.lastIndexOf(":") + 1).startsWith(prefix)
+      const segments = skill.name.toLowerCase().split(":");
+      return segments.some((_, index) =>
+        segments.slice(index).join(":").startsWith(prefix)
       );
     }),
   };

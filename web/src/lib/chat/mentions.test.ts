@@ -25,15 +25,24 @@ describe("filterMentionEntries", () => {
   const matches = (query: string) =>
     filterMentionEntries(entries, query).skills.map((skill) => skill.name);
 
-  it("matches the last `:` segment of a name, ignoring case", () => {
-    expect(matches("Rev")).toEqual(["review-kit:review"]);
+  it("matches the start of any `:` segment of a name, ignoring case", () => {
+    expect(matches("Rev")).toEqual([
+      "review-kit:review",
+      "acme:review-kit:plan",
+    ]);
     expect(matches("pl")).toEqual(["acme:review-kit:plan"]);
+    expect(matches("pptx")).toEqual(["onyx:pptx"]);
   });
 
-  it("matches the full name through a `:`", () => {
-    expect(matches("review-kit:")).toEqual(["review-kit:review"]);
+  it("matches the rest of the name through a `:`", () => {
+    expect(matches("review-kit:r")).toEqual(["review-kit:review"]);
+    expect(matches("review-kit:p")).toEqual(["acme:review-kit:plan"]);
     expect(matches("acme:review-kit:p")).toEqual(["acme:review-kit:plan"]);
     expect(matches("kit:")).toEqual([]);
+  });
+
+  it("keeps every skill for an empty query", () => {
+    expect(matches("")).toHaveLength(entries.skills.length);
   });
 });
 

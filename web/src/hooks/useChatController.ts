@@ -114,8 +114,6 @@ const SYSTEM_MESSAGE_ID = -3;
 export interface OnSubmitProps extends ComposedMessage {
   currentMessageFiles: ProjectFile[];
 
-  deepResearch: boolean;
-
   messageIdToResend?: number;
   queryOverride?: string;
   isSeededChat?: boolean;
@@ -359,7 +357,6 @@ export default function useChatController({
     async ({
       message,
       currentMessageFiles,
-      deepResearch,
       mentions,
       messageIdToResend,
       queryOverride,
@@ -1082,14 +1079,12 @@ export default function useChatController({
           }
         }
 
-        const effectivePreference = deepResearch
-          ? null
-          : effectiveChatPreference({
-              requestedToolId: toolConfiguration.preferredToolId,
-              requestedAction: toolConfiguration.preferredAction,
-              agent: activeAgent,
-              isIntegrationEnabled: toolConfiguration.isIntegrationEnabled,
-            });
+        const effectivePreference = effectiveChatPreference({
+          requestedToolId: toolConfiguration.preferredToolId,
+          requestedAction: toolConfiguration.preferredAction,
+          agent: activeAgent,
+          isIntegrationEnabled: toolConfiguration.isIntegrationEnabled,
+        });
 
         const { isExtension, context: extensionContext } =
           getExtensionContext();
@@ -1150,7 +1145,6 @@ export default function useChatController({
           temperature: llmManager.hasTemperatureOverride
             ? llmManager.temperature
             : undefined,
-          deepResearch,
           origin: messageOrigin,
           additionalContext,
           chromeContext: sentChromeContext,
@@ -1225,7 +1219,6 @@ export default function useChatController({
                   extension_context: extensionContext,
                   assistant_id: activeAgent?.id,
                   has_files: effectiveFileDescriptors.length > 0,
-                  deep_research: deepResearch,
                 });
               }
             }

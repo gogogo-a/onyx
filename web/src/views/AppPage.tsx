@@ -52,7 +52,6 @@ import useMultiModelChat from "@/hooks/useMultiModelChat";
 import MultiModelSelector from "@/sections/model-selector/MultiModelSelector";
 import { useActiveAgent } from "@/lib/agents/hooks";
 import useChatSessionController from "@/hooks/useChatSessionController";
-import useDeepResearchToggle from "@/hooks/useDeepResearchToggle";
 import { useIncognito } from "@/providers/IncognitoProvider";
 import { isAssistant } from "@/lib/agents/utils";
 import AgentDescription from "@/app/app/components/AgentDescription";
@@ -88,7 +87,6 @@ import type {
   MessageEdit,
   UnsentMessage,
 } from "@/lib/chat/types";
-import { useActiveProject, useProjects } from "@/lib/projects/hooks";
 import { getProjectTokenCount } from "@/lib/projects/svc";
 import { cn } from "@opal/utils";
 import Suggestions from "@/sections/Suggestions";
@@ -251,12 +249,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
 
   const toolConfiguration = useToolConfiguration();
 
-  const { deepResearchEnabled, toggleDeepResearch } = useDeepResearchToggle({
-    chatSessionId: currentChatSessionId,
-    agentId: activeAgent?.id,
-    toolConfiguration,
-  });
-
   // Incognito lives in context so the top-bar toggle and this page stay in
   // sync. This page owns the derived lock, the teardown on leaving a session,
   // and the unload beacon.
@@ -268,17 +260,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
     setIncognitoEnabled,
     setIncognitoLocked,
   } = useIncognito();
-  // Resolved from the chat, not the URL: `projectId` is dropped once a chat
-  // opens (`PARAMS_TO_SKIP` in `app/app/services/lib.tsx`), so `currentProjectId`
-  // is null inside a project chat. This value is what reaches the backend, so
-  // reading the search param let a project chat send deep research and error.
-  const { isLoading: isLoadingProjects } = useProjects();
-  const activeProject = useActiveProject();
-  // Withhold until the projects snapshot has loaded: an unloaded list makes a
-  // project chat look like a normal one, and this value reaches the backend.
-  const deepResearchEnabledForCurrentWorkflow =
-    !isLoadingProjects && activeProject === null && deepResearchEnabled;
-
   const [presentingDocument, setPresentingDocument] =
     useState<MinimalOnyxDocument | null>(null);
 
@@ -549,7 +530,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
   // because it submits, so it needs `onSubmit` above it.
   useSendChatMessageFromURL({
     onSubmit,
-    deepResearch: deepResearchEnabledForCurrentWorkflow,
     toolConfiguration,
   });
 
@@ -608,18 +588,9 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
       message: lastUserMsg.message,
       mentions: lastUserMsg.mentions ?? [],
       currentMessageFiles: resendFiles(lastUserMsg, currentMessageFiles),
-      deepResearch:
-        deepResearchEnabledForCurrentWorkflow && !multiModel.isMultiModelActive,
       messageIdToResend: lastUserMsg.messageId,
     });
-  }, [
-    messageHistory,
-    onSubmit,
-    currentMessageFiles,
-    deepResearchEnabledForCurrentWorkflow,
-    multiModel.isMultiModelActive,
-    t,
-  ]);
+  }, [messageHistory, onSubmit, currentMessageFiles, t]);
 
   if (resolvedUser === null) {
     // Carries the current URL like the layout's redirect does, since both run
@@ -637,9 +608,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
       onSubmit({
         ...composed,
         currentMessageFiles,
-        deepResearch:
-          deepResearchEnabledForCurrentWorkflow &&
-          !multiModel.isMultiModelActive,
         selectedModels: multiModel.isMultiModelActive
           ? multiModel.selectedModels
           : undefined,
@@ -652,7 +620,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
       resetInputBar,
       onSubmit,
       currentMessageFiles,
-      deepResearchEnabledForCurrentWorkflow,
       multiModel.isMultiModelActive,
       multiModel.selectedModels,
       foldSidebarForMultiModel,
@@ -749,9 +716,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
         onSubmit({
           ...composed,
           currentMessageFiles,
-          deepResearch:
-            deepResearchEnabledForCurrentWorkflow &&
-            !multiModel.isMultiModelActive,
           selectedModels: multiModel.isMultiModelActive
             ? multiModel.selectedModels
             : undefined,
@@ -793,7 +757,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
       resetInputBar,
       onSubmit,
       currentMessageFiles,
-      deepResearchEnabledForCurrentWorkflow,
       showOnboarding,
       onboardingDismissed,
       finishOnboarding,
@@ -1040,9 +1003,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
                           <ChatUI
                             activeAgent={activeAgent!}
                             llmManager={llmManager}
-                            deepResearchEnabled={
-                              deepResearchEnabledForCurrentWorkflow
-                            }
                             setPresentingDocument={presentInPanel}
                             onSubmit={onSubmit}
                             onMessageSelection={onMessageSelection}
@@ -1286,10 +1246,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
                             queue={queue}
                             toolConfiguration={toolConfiguration}
                             ref={chatInputBarRef}
-                            deepResearchEnabled={
-                              deepResearchEnabledForCurrentWorkflow
-                            }
-                            toggleDeepResearch={toggleDeepResearch}
                             isMultiModelActive={multiModel.isMultiModelActive}
                             llmManager={llmManager}
                             initialContent={linkContent}

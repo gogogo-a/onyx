@@ -66,7 +66,6 @@ interface UseChatSessionControllerProps {
   onSubmit: (
     params: ComposedMessage & {
       currentMessageFiles: ProjectFile[];
-      deepResearch: boolean;
       isSeededChat?: boolean;
     }
   ) => Promise<void>;
@@ -170,7 +169,6 @@ export default function useChatSessionController({
             message: firstMessage || "",
             mentions: [],
             currentMessageFiles: [],
-            deepResearch: false,
           });
         }
         return;
@@ -401,7 +399,6 @@ export default function useChatSessionController({
           mentions: seeded.mentions ?? [],
           isSeededChat: true,
           currentMessageFiles: [],
-          deepResearch: false,
         });
         if (!chatSession.description) {
           await nameChatSession(existingChatSessionId);
