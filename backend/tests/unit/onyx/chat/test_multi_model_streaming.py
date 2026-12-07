@@ -400,7 +400,6 @@ def _make_setup(n_models: int = 1) -> MagicMock:
     # Fields consumed by SearchToolConfig / CustomToolConfig / FileReaderToolConfig
     # constructors during model preparation — must be typed correctly for Pydantic.
     setup.new_msg_req.deep_research = False
-    setup.is_deep_research = False
     setup.new_msg_req.internal_search_filters = None
     setup.new_msg_req.tool_options = None
     setup.new_msg_req.include_citations = True
@@ -510,9 +509,6 @@ class TestRunModels:
         with (
             patch("onyx.chat.agent.ChatFeature") as answer,
             patch("onyx.chat.execution.construct_tools", return_value=[]) as tools,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter", return_value=lambda _: 0
-            ),
         ):
             create_chat_agent(
                 setup, MagicMock(), 0, CancellationSignal(), True, with_subagents=True
@@ -563,10 +559,6 @@ class TestRunModels:
             patch_execution(side_effect=emit_stop),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -597,10 +589,6 @@ class TestRunModels:
             patch_execution(),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             _collect_chat_turn(setup)
 
@@ -648,10 +636,6 @@ class TestRunModels:
         with (
             patch_execution(),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
             patch(
                 "onyx.chat.execution.read_suspended_response_replay",
                 side_effect=error,
@@ -805,10 +789,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -834,10 +814,6 @@ class TestRunModels:
             patch_execution(side_effect=emit_one),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -865,10 +841,6 @@ class TestRunModels:
             patch_execution(side_effect=emit_one),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=2))
 
@@ -891,10 +863,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -919,10 +887,6 @@ class TestRunModels:
             patch_execution(side_effect=overflow),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -950,10 +914,6 @@ class TestRunModels:
             patch("onyx.chat.execution.create_chat_agent", side_effect=refusal),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(_make_setup(n_models=1))
 
@@ -985,10 +945,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(setup)
 
@@ -1019,10 +975,6 @@ class TestRunModels:
             patch(
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=lambda *_, **__: completion_called.set(),
-            ),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
             ),
         ):
             packets = _collect_chat_turn(setup)
@@ -1078,10 +1030,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db") as persist,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(setup)
             assert all(event.wait(2) for event in stopped)
@@ -1118,10 +1066,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=mark_persisted,
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             packets = _collect_chat_turn(setup)
             assert model_0_persisted.wait(timeout=5)
@@ -1152,10 +1096,6 @@ class TestRunModels:
             patch_execution(),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db") as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             _collect_chat_turn(setup)
 
@@ -1175,10 +1115,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db") as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             _collect_chat_turn(_make_setup(n_models=1))
 
@@ -1217,10 +1153,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=lambda *_, **__: completion_called.set(),
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             gen = cast(Generator, _start_chat_turn(setup, MagicMock()))
             assert isinstance(
@@ -1268,10 +1200,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=lambda **_kwargs: commit_called.set(),
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             gen = cast(Generator, _start_chat_turn(setup, MagicMock()))
             assert isinstance(
@@ -1319,10 +1247,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=lambda *_, **__: completion_called.set(),
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             gen = cast(Generator, _start_chat_turn(setup, MagicMock()))
             assert isinstance(
@@ -1375,10 +1299,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=mark_persisted,
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             gen = cast(Generator, _start_chat_turn(setup, MagicMock()))
             assert isinstance(
@@ -1430,10 +1350,6 @@ class TestRunModels:
             ),
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             gen = cast(
                 Generator,
@@ -1480,10 +1396,6 @@ class TestRunModels:
                 "onyx.chat.history_store.save_chat_response_to_db",
                 side_effect=lambda *_, **__: failed_model_persisted.set(),
             ) as mock_handle,
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             _collect_chat_turn(setup)
             assert failed_model_persisted.wait(timeout=5)
@@ -1509,10 +1421,6 @@ class TestRunModels:
             patch_execution() as mock_llm,
             patch("onyx.chat.execution.construct_tools", return_value=[]),
             patch("onyx.chat.history_store.save_chat_response_to_db"),
-            patch(
-                "onyx.chat.execution.get_llm_token_counter",
-                return_value=lambda _: 0,
-            ),
         ):
             list(_start_chat_turn(setup, MagicMock(), response_future=external))
 
