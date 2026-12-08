@@ -23,7 +23,7 @@ Group or user restriction needs EE.
   header menu: View details in a table row, Turn on for an integration that is off, Uninstall; the name and description have no edit control)
   (ten to a page through `sections/customize/AdminTable.tsx`, the same
   `SearchableTable` as Admin Skills and Plugins: the search in the bar above
-  the rows, the selected count at its start, and the `AdminBulkMenu` "…"
+  the rows, the selected count after it, and the `AdminBulkMenu` "…"
   with Uninstall, which calls `DELETE /admin/integrations/{id}` per selected
   row; rows use `AdminNameCell`, and an integration with no brand logo gets
   its type icon tinted by `sections/customize/skillIcon.tsx:stableTint`; below it `sections/integrations/RequestedIntegrations.tsx`
