@@ -35,6 +35,8 @@ class TenantUsageLimitState(BaseModel):
 
     # When the trial started. Periods that count from the trial start begin here.
     trial_start: datetime | None = None
+    # When the trial ends. A sales extension moves it.
+    trial_end: datetime | None = None
     # Overrides by usage type, for example {"llm_cost_cents": 10000}. Each one
     # replaces the plan's amount. It is not added to it.
     limits: dict[UsageType, int] = {}
