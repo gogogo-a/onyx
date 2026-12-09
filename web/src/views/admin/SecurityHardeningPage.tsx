@@ -46,6 +46,7 @@ import type {
   SecuritySettings,
   SSRFProtectionLevel,
 } from "@/lib/types";
+import SalesActionButton from "@/sections/playground-sales/SalesActionButton";
 
 const route = ADMIN_ROUTES.SECURITY_HARDENING;
 
@@ -427,6 +428,11 @@ export default function SecurityHardeningPage() {
                   icon={SvgLock}
                   title={anonymousAccess.title}
                   description={anonymousAccess.description}
+                  rightChildren={
+                    anonymousAccess.action && (
+                      <SalesActionButton action={anonymousAccess.action} />
+                    )
+                  }
                 />
               )}
               {/* The row appears once the setting is known, so it never

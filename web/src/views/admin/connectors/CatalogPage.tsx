@@ -20,7 +20,10 @@ import { useFederatedConnectors } from "@/lib/connectors/hooks";
 import { FederatedConnectorDetail } from "@/lib/types";
 import { useSettings } from "@/lib/settings/hooks";
 import { capReached } from "@/lib/playground/caps";
-import { usePlaygroundCaps } from "@/lib/playground/hooks";
+import {
+  usePlaygroundCapTooltips,
+  usePlaygroundCaps,
+} from "@/lib/playground/hooks";
 import PlaygroundCapsNotice from "@/lib/playground/PlaygroundCapsNotice";
 import { ConnectorSourceCard } from "@/lib/connectors/components";
 import { ADMIN_ROUTES } from "@/lib/admin-routes";
@@ -103,7 +106,7 @@ export default function ConnectorsPage() {
   const settings = useSettings();
   const { caps, isLoading: capsLoading } = usePlaygroundCaps();
   const returnTo = useConnectorReturn();
-  const capsT = useTranslations("common.playground.caps");
+  const capTooltips = usePlaygroundCapTooltips();
   // At the playground's cap, the cards lead nowhere; the notice says why.
   const connectorCapReached = capReached(caps.connectors);
   const { appName } = settings;
@@ -266,7 +269,7 @@ export default function ConnectorsPage() {
                         sourceMetadata={source}
                         federatedConnectors={federatedConnectors}
                         disabled={connectorCapReached}
-                        disabledReason={capsT("connectorsTooltip")}
+                        disabledReason={capTooltips.connectors}
                         returnTo={returnTo}
                       />
                     ))}
@@ -296,7 +299,7 @@ export default function ConnectorsPage() {
                           sourceMetadata={source}
                           federatedConnectors={federatedConnectors}
                           disabled={connectorCapReached}
-                          disabledReason={capsT("connectorsTooltip")}
+                          disabledReason={capTooltips.connectors}
                           returnTo={returnTo}
                         />
                       ))}

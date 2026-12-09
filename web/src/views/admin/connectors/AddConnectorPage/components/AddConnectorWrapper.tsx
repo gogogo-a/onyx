@@ -46,6 +46,7 @@ import { Button, Divider, MessageCard, useCreateModal } from "@opal/components";
 import { capReached as capReachedFor } from "@/lib/playground/caps";
 import {
   refreshPlaygroundCaps,
+  usePlaygroundCapTooltips,
   usePlaygroundCaps,
 } from "@/lib/playground/hooks";
 import PlaygroundCapsNotice from "@/lib/playground/PlaygroundCapsNotice";
@@ -149,6 +150,13 @@ import {
 } from "@/lib/connectors/edit/svc";
 import EditPlanModal from "@/views/admin/connectors/EditConnectorPage/EditPlanModal";
 import FailedChecksAdvisoryModal from "@/views/admin/connectors/AddConnectorPage/components/FailedChecksAdvisoryModal";
+import { usePlaygroundRefusalToast } from "@/lib/playground-sales/hooks";
+import {
+  FetchError,
+  fetchErrorFrom,
+  fetchErrorWithDetail,
+  type ErrorResponseBody,
+} from "@/lib/fetcher";
 
 const BASE_CONNECTOR_URL = "/api/manage/admin/connector";
 const CONNECTOR_CREATION_TIMEOUT_MS = 10000; // ~10 seconds is reasonable for longer connector validation
@@ -214,7 +222,9 @@ async function submitConnector<T>(
   connectorId?: number,
   fakeCredential?: boolean
 ): Promise<{
-  errorDetail?: string;
+  /** Why it failed: the server's answer as a `FetchError`, or the request's
+   * own error. */
+  error?: Error;
   isSuccess: boolean;
   response?: Connector<T>;
   /** The pair the mock-credential create made, when it reports one. */
@@ -244,8 +254,10 @@ async function submitConnector<T>(
           ccPairId: await readCreatedCCPairId(response),
         };
       } else {
-        const errorData = await response.json();
-        return { errorDetail: String(errorData.detail), isSuccess: false };
+        return {
+          error: await fetchErrorWithDetail(response, `${response.status}`),
+          isSuccess: false,
+        };
       }
     } else {
       const response = await fetch(
@@ -263,12 +275,17 @@ async function submitConnector<T>(
         const responseJson = await response.json();
         return { isSuccess: true, response: responseJson };
       } else {
-        const errorData = await response.json();
-        return { errorDetail: String(errorData.detail), isSuccess: false };
+        return {
+          error: await fetchErrorWithDetail(response, `${response.status}`),
+          isSuccess: false,
+        };
       }
     }
   } catch (error) {
-    return { errorDetail: String(error), isSuccess: false };
+    return {
+      error: error instanceof Error ? error : new Error(String(error)),
+      isSuccess: false,
+    };
   }
 }
 
@@ -286,7 +303,16 @@ export interface AddConnectorFormProps {
 export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
   const returnTo = useConnectorReturn();
   const t = useTranslations("admin.connectorsList");
-  const capsT = useTranslations("common.playground.caps");
+  const capTooltips = usePlaygroundCapTooltips();
+  const showRefusal = usePlaygroundRefusalToast();
+  function showUploadError(error: unknown) {
+    if (showRefusal(error)) return;
+    toast.error(
+      error instanceof FetchError
+        ? error.message
+        : t("add.fileUploadFailed.toast")
+    );
+  }
   const { caps, isLoading: capsLoading } = usePlaygroundCaps();
   // The server refuses a connector past the playground's cap; the form says
   // so before the attempt.
@@ -600,20 +626,24 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
 
     // Google sites-specific handling
     if (connector == "google_sites") {
-      const response = await submitGoogleSite(
-        selectedFiles,
-        values?.base_url,
-        advancedConfiguration.refreshFreq,
-        advancedConfiguration.pruneFreq,
-        advancedConfiguration.indexingStart,
-        values.access_type,
-        groups,
-        name,
-        dataAccess,
-        manageAccess
-      );
-      if (response) {
-        onSuccess(response.ccPairId);
+      try {
+        const response = await submitGoogleSite(
+          selectedFiles,
+          values?.base_url,
+          advancedConfiguration.refreshFreq,
+          advancedConfiguration.pruneFreq,
+          advancedConfiguration.indexingStart,
+          values.access_type,
+          groups,
+          name,
+          dataAccess,
+          manageAccess
+        );
+        if (response) {
+          onSuccess(response.ccPairId);
+        }
+      } catch (error) {
+        showUploadError(error);
       }
       return;
     }
@@ -633,7 +663,7 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
           onSuccess(response.ccPairId);
         }
       } catch (error) {
-        toast.error(t("add.fileUploadFailed.toast"));
+        showUploadError(error);
       } finally {
         setUploading(false);
       }
@@ -667,7 +697,7 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
       const connectorCreationPromise = (async () => {
         const credential = noCredentials ? null : accountFor(values);
         if (!credential) {
-          const { errorDetail, isSuccess, response, ccPairId } =
+          const { error, isSuccess, response, ccPairId } =
             await submitConnector<any>(connectorData, undefined, true);
 
           // Store the connector id immediately for potential timeout
@@ -676,8 +706,8 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
           }
           if (isSuccess) {
             onSuccess(ccPairId ?? null);
-          } else {
-            toast.error(t("add.error.toast", { detail: errorDetail ?? "" }));
+          } else if (!showRefusal(error)) {
+            toast.error(t("add.error.toast", { detail: error?.message ?? "" }));
           }
           timeoutErrorHappenedRef.current = false;
           return;
@@ -709,7 +739,11 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
             onSuccess(await readCreatedCCPairId(createResponse));
           } else if (!timeoutErrorHappenedRef.current) {
             // Only show error if timeout didn't happen
-            const errorData = await createResponse.json();
+            const createError = await fetchErrorFrom(
+              createResponse,
+              `${createResponse.status}`
+            );
+            const errorData: ErrorResponseBody = createError.info ?? {};
             if (
               errorData.error_code === "CREDENTIAL_NOT_FOUND" &&
               !isDraftCredential(credential)
@@ -718,8 +752,10 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
               // account section sees it leave the list, says so and drops
               // the pick.
               await refreshSourceCredentials(connector);
-            } else {
-              toast.error(errorData.detail || errorData.message);
+            } else if (!showRefusal(createError)) {
+              toast.error(
+                errorData.detail || errorData.message || createError.message
+              );
             }
           }
         }
@@ -962,7 +998,7 @@ export function AddConnectorForm({ connector, edit }: AddConnectorFormProps) {
                         disabled={createDisabled}
                         tooltip={
                           capReached
-                            ? capsT("connectorsTooltip")
+                            ? capTooltips.connectors
                             : createDisabled
                               ? createLockReason
                               : undefined

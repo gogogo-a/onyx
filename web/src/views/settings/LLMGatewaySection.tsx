@@ -32,6 +32,7 @@ import { DOCS_BASE_URL } from "@/lib/constants";
 import { PATModal, usePATCreation } from "@/views/settings/PATModal";
 import SettingsSection from "@/views/settings/SettingsSection";
 import type { PatScopeOption } from "@/views/settings/types";
+import SalesActionButton from "@/sections/playground-sales/SalesActionButton";
 
 interface GatewayCopyValueButtonProps {
   value: string;
@@ -277,6 +278,9 @@ export default function LLMGatewaySection() {
             title={gatewayRestriction.title}
             description={gatewayRestriction.description}
           />
+          {gatewayRestriction.action && (
+            <SalesActionButton action={gatewayRestriction.action} />
+          )}
         </Section>
       </SettingsSection>
     );

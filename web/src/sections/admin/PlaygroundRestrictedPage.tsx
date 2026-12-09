@@ -6,6 +6,7 @@ import { Section } from "@opal/layouts";
 import { IconLoader } from "@opal/loaders";
 import { usePlaygroundRestriction } from "@/lib/playground/hooks";
 import type { PlaygroundRestrictedFeature } from "@/lib/playground/types";
+import SalesActionButton from "@/sections/playground-sales/SalesActionButton";
 
 export interface PlaygroundRestrictedPageProps {
   /** The page's feature key. `undefined` renders the children as they are. */
@@ -15,7 +16,7 @@ export interface PlaygroundRestrictedPageProps {
 
 /**
  * An admin page the playground restricts: the page stays on screen but
- * nothing on it can be used, under one notice that says why and points to
+ * nothing on it can be used, under one notice that says why and hands off to
  * sales. The region is inert, so no editor or popup can open from it.
  * Off the playground, and for a feature that is not restricted, the
  * children render as they are.
@@ -27,7 +28,7 @@ export default function PlaygroundRestrictedPage({
   featureKey,
   children,
 }: PlaygroundRestrictedPageProps) {
-  const { known, restricted, title, description } =
+  const { known, restricted, title, description, action } =
     usePlaygroundRestriction(featureKey);
   // A page with a feature key waits for the settings: it must not be live
   // before the page knows it is restricted, and not after a failed request
@@ -50,7 +51,12 @@ export default function PlaygroundRestrictedPage({
       data-testid="playground-restricted-page"
     >
       <Section padding={4} height="auto">
-        <MessageCard icon={SvgLock} title={title} description={description} />
+        <MessageCard
+          icon={SvgLock}
+          title={title}
+          description={description}
+          rightChildren={action && <SalesActionButton action={action} />}
+        />
       </Section>
       <ReadOnlyRegion>{children}</ReadOnlyRegion>
     </Section>

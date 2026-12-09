@@ -10,6 +10,8 @@ export interface ErrorResponseBody {
   line_errors?: EndpointLineError[];
   /** The name a CONFLICT refused because it is already in use. */
   taken_name?: string;
+  /** The limit policy that refused the request, such as "playground". */
+  policy?: string;
 }
 
 export class FetchError extends Error {
@@ -56,6 +58,17 @@ export async function fetchErrorFrom(
     .json()
     .catch((): null => null);
   return new FetchError(message, res.status, info);
+}
+
+/** A `FetchError` for a failed Response whose message is the backend's text
+ * `detail`, or `fallback` when it gave none. */
+export async function fetchErrorWithDetail(
+  res: Response,
+  fallback: string
+): Promise<FetchError> {
+  const error = await fetchErrorFrom(res, fallback);
+  error.message = fetchErrorDetail(error) ?? fallback;
+  return error;
 }
 
 /** The backend's text `detail` of a failed request; `null` when it gave none. */
