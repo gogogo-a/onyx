@@ -67,7 +67,7 @@ import AgentsSidebarContent from "@/sections/sidebar/AgentsSidebarContent";
 import CustomizeSidebarContent from "@/sections/customize/CustomizeSidebarContent";
 import SettingsSidebarContent from "@/sections/settings/SettingsSidebarContent";
 import ReadOnlyCard from "@/sections/playground-trial/ReadOnlyCard";
-import { usePlaygroundReadOnly } from "@/lib/playground-trial/hooks";
+import { usePlaygroundDeletion } from "@/lib/playground-trial/hooks";
 
 interface RecentsSectionProps {
   chatSessions: ChatSession[];
@@ -191,7 +191,7 @@ export default function AppSidebar() {
   const navigation = useNavigation();
   const homes = useWindowHomes();
   const tScheduledTasks = useTranslations("scheduledTasks");
-  const readOnly = usePlaygroundReadOnly();
+  const deletion = usePlaygroundDeletion();
   useTrackChatRuns();
 
   // Use SWR hooks for data fetching
@@ -499,7 +499,7 @@ export default function AppSidebar() {
                 </DndContext>
               </>
             </SidebarLayouts.Body>
-            {readOnly && (
+            {deletion && (
               <SidebarLayouts.Footer>
                 <ReadOnlyCard />
               </SidebarLayouts.Footer>
