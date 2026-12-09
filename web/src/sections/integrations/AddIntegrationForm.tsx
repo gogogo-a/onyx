@@ -848,7 +848,7 @@ export default function AddIntegrationForm({
       title={capsT("title")}
       description={atCap.text}
       rightChildren={
-        atCap.action && <SalesActionButton action={atCap.action} />
+        atCap.action && <SalesActionButton action={atCap.action} size="sm" />
       }
     />
   ) : (

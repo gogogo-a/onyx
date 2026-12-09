@@ -279,7 +279,7 @@ export default function LLMGatewaySection() {
             description={gatewayRestriction.description}
           />
           {gatewayRestriction.action && (
-            <SalesActionButton action={gatewayRestriction.action} />
+            <SalesActionButton action={gatewayRestriction.action} size="sm" />
           )}
         </Section>
       </SettingsSection>

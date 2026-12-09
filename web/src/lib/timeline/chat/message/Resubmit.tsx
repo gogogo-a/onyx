@@ -150,7 +150,7 @@ function RateLimitBanner({
               </Text>
               {playgroundLine.action && (
                 <Section alignItems="start" height="auto">
-                  <SalesActionButton action={playgroundLine.action} />
+                  <SalesActionButton action={playgroundLine.action} size="sm" />
                 </Section>
               )}
             </>

@@ -55,7 +55,9 @@ export default function PlaygroundRestrictedPage({
           icon={SvgLock}
           title={title}
           description={description}
-          rightChildren={action && <SalesActionButton action={action} />}
+          rightChildren={
+            action && <SalesActionButton action={action} size="sm" />
+          }
         />
       </Section>
       <ReadOnlyRegion>{children}</ReadOnlyRegion>
