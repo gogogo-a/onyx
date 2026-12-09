@@ -48,6 +48,7 @@ import {
 } from "@/lib/navigation/hooks";
 import { NavLink, PendingRoute, useNavigation } from "@opal/navigation";
 import { AppChromeLoader } from "@/layouts/chromes/AppChromeLoader";
+import { useRefreshPlaygroundTrial } from "@/lib/playground-trial/hooks";
 import ChromeHeaderEnd, {
   useHasChromeHeaderEnd,
 } from "@/layouts/chromes/ChromeHeaderEnd";
@@ -131,6 +132,7 @@ function Header() {
   const { state, setAppMode } = useQueryController();
   const isSearchModeAvailable = useIsSearchModeAvailable();
   const settings = useSettings();
+  useRefreshPlaygroundTrial();
   const hasHeaderEnd = useHasChromeHeaderEnd();
   const { isMobile } = useScreenSize();
   const { setFolded } = useSidebarState();
