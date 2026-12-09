@@ -47,6 +47,12 @@ export interface InputTypeInProps extends WithoutStyles<
   /** Show the clear (×) button when the field has a value. */
   clearButton?: boolean;
   /**
+   * Keeps the field on in a readable read-only region, for a field that only
+   * finds or filters what is shown. A search field (`icon="search"`) is one.
+   */
+  readingAid?: boolean;
+
+  /**
    * Read-only regardless of `variant`, for a field that is only a trigger
    * (a select's button trigger). `variant="readOnly"` implies it.
    */
@@ -96,6 +102,7 @@ export default function InputTypeIn({
   tooltip,
   leftChildren,
   icon: Icon,
+  readingAid,
   rightChildren,
   clearButton = false,
   readOnly = false,
@@ -107,8 +114,10 @@ export default function InputTypeIn({
   ...props
 }: InputTypeInProps) {
   const strings = useOpalStrings();
-  // A search field only helps reading, so a read-only page keeps it.
-  const variant: InputVariants = useInputDisabled(false, Icon === "search")
+  const variant: InputVariants = useInputDisabled(
+    false,
+    readingAid || Icon === "search"
+  )
     ? "disabled"
     : variantProp;
   const disabled = variant === "disabled";
