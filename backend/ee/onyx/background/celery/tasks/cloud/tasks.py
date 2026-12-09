@@ -4,7 +4,7 @@ from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from redis.lock import Lock as RedisLock
 
-from ee.onyx.server.tenants.product_gating import get_gated_tenants
+from ee.onyx.server.tenants.product_gating import get_paused_tenants
 from onyx.background.celery.apps.app_base import task_logger
 from onyx.background.celery.tasks.beat_schedule import BEAT_EXPIRES_DEFAULT
 from onyx.configs.constants import (
@@ -157,11 +157,13 @@ def cloud_beat_task_generator(
         # do no useful work on gated tenants and just waste DB connections fanning out
         # to ~10k+ inactive tenants. A small number of cleanup tasks (connector deletion,
         # checkpoint/index attempt cleanup) need to run on gated tenants and pass
-        # `skip_gated=False` from the beat schedule.
-        gated_tenants: set[str] = get_gated_tenants() if skip_gated else set()
+        # `skip_gated=False` from the beat schedule. A playground tenant in its
+        # read-only week is skipped the same way: nothing syncs or indexes while
+        # its data waits for deletion.
+        paused_tenants: set[str] = get_paused_tenants() if skip_gated else set()
 
         for tenant_id in tenant_ids:
-            if tenant_id in gated_tenants:
+            if tenant_id in paused_tenants:
                 num_skipped_gated += 1
                 continue
 
