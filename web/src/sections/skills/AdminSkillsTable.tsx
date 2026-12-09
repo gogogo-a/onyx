@@ -25,7 +25,8 @@ import {
   hasUnpublishedChanges,
 } from "@/lib/skills/sharing";
 import type { PluginEnablement, PluginNoun } from "@/lib/skills/hooks";
-import type { CustomSkill } from "@/lib/skills/types";
+import { isCustomSkill } from "@/lib/plugins/directory";
+import type { CustomSkill, Skill } from "@/lib/skills/types";
 import { skillIcon } from "@/sections/customize/skillIcon";
 import { usePluginBulkActions } from "@/sections/skills/usePluginBulkActions";
 
@@ -43,10 +44,10 @@ export const NO_ADMIN_SKILLS_FILTERS: AdminSkillsFilters = {
 
 interface AdminSkillsTableProps {
   /** Every row. The table's source filter, group filter and search narrow
-   * them. */
-  skills: readonly CustomSkill[];
+   * them. A built-in row only opens. */
+  skills: readonly Skill[];
   /** The text that the search matches for a row. */
-  searchText: (skill: CustomSkill) => string;
+  searchText: (skill: Skill) => string;
   /** The search text, kept by the page. A change clears the selection. */
   search: Omit<SearchableTableSearch, "readOnly">;
   /** The filter selections, kept by the page so that they stay while an
@@ -55,13 +56,13 @@ interface AdminSkillsTableProps {
   onFiltersChange: (filters: AdminSkillsFilters) => void;
   enablement: Pick<PluginEnablement, "isPending" | "enabledOf">;
   noun: PluginNoun;
-  onOpen: (skill: CustomSkill) => void;
+  onOpen: (skill: Skill) => void;
   onShare: (skill: CustomSkill) => void;
   /** The table's name. @default "Custom skills" */
   label?: string;
   /** The plugin of a row that is one skill of a plugin; that row only
    * opens, and its plugin page shares and uninstalls it. */
-  pluginOf?: (skill: CustomSkill) => string | null;
+  pluginOf?: (skill: Skill) => string | null;
   /** Shown with no rows to show. `filtered` is true while the source or group
    * filter is set. */
   emptyState: (filtered: boolean) => ReactNode;
@@ -86,12 +87,13 @@ export default function AdminSkillsTable({
 }: AdminSkillsTableProps) {
   const t = useTranslations("skills.adminTable");
   const filterCopy = useTranslations("customize.adminSource");
+  const sectionCopy = useTranslations("customize.catalog.sections");
   const locale = useLocale();
   const { ref: searchRef, value: query, onChange, placeholder } = search;
 
   const marketplaceTitle = useMarketplaceTitle();
-  // The source filter: the library, the uploads, then each marketplace by
-  // its shown title.
+  // The source filter: the library, the uploads, each marketplace by its
+  // shown title, then Onyx.
   const sourced = skills.map((skill) => {
     const origin = skillOrigin(skill);
     const option =
@@ -103,7 +105,9 @@ export default function AdminSkillsTable({
           }
         : origin.kind === "library"
           ? { value: "library", title: filterCopy("library"), rank: 0 }
-          : { value: "upload", title: filterCopy("upload"), rank: 1 };
+          : origin.kind === "builtin"
+            ? { value: "builtin", title: sectionCopy("builtin"), rank: 3 }
+            : { value: "upload", title: filterCopy("upload"), rank: 1 };
     return { skill, option };
   });
   const sourceOptions = [
@@ -137,7 +141,9 @@ export default function AdminSkillsTable({
   );
   const bulk = usePluginBulkActions({
     // A plugin's skills change with their plugin, on the Plugins page.
-    items: rows.filter((skill) => pluginOf(skill) === null),
+    items: rows
+      .filter(isCustomSkill)
+      .filter((skill) => pluginOf(skill) === null),
     enablement,
     noun,
   });
@@ -149,7 +155,7 @@ export default function AdminSkillsTable({
   const sourceCopy = useTranslations("customize.skills");
   const { isMobile } = useScreenSize();
 
-  const columns: TableColumn<CustomSkill>[] = [
+  const columns: TableColumn<Skill>[] = [
     {
       kind: "qualifier",
       selectLabel: (skill) => t("select", { name: skill.name }),
@@ -232,7 +238,9 @@ export default function AdminSkillsTable({
               title: t("viewDetails"),
               onSelect: () => onOpen(skill),
             },
-            ...(pluginOf(skill) === null && canShareSkill(skill)
+            ...(pluginOf(skill) === null &&
+            isCustomSkill(skill) &&
+            canShareSkill(skill)
               ? [
                   {
                     kind: "action" as const,
@@ -256,7 +264,9 @@ export default function AdminSkillsTable({
                         title: menuCopy("uninstall"),
                         danger: true,
                         disabled: !skill.can_delete,
-                        onSelect: () => bulk.confirmDelete([skill]),
+                        onSelect: () => {
+                          if (isCustomSkill(skill)) bulk.confirmDelete([skill]);
+                        },
                       },
                     ],
                   },
@@ -266,7 +276,7 @@ export default function AdminSkillsTable({
       ),
     },
   ];
-  function withPlugin(skill: CustomSkill): string {
+  function withPlugin(skill: Skill): string {
     const plugin = pluginOf(skill);
     return plugin === null
       ? skill.description

@@ -84,6 +84,7 @@ function chatSkill(over: Partial<ChatSkill>): ChatSkill {
     description: "",
     short_description: null,
     version_id: "v1",
+    path: "",
     built_in_skill_id: null,
     plugin_id: null,
     ...over,
@@ -603,4 +604,45 @@ describe("the list crumb returns to the list as the user left it", () => {
       await screen.findByRole("button", { name: "Show all (9)" })
     ).toHaveAttribute("aria-expanded", "false");
   });
+});
+
+test("a built-in plugin's skill is From Onyx, names its plugin and opens under Plugins", async () => {
+  open([], {
+    builtins: [
+      builtinFixture({
+        id: "research",
+        name: "deep-research",
+        kind: "plugin",
+        plugin: {
+          manifest: null,
+          needs: [],
+          hooks: [],
+          skills: [
+            { path: "skills/run", name: "run", description: "Research." },
+          ],
+        },
+      }),
+    ],
+    chatSkills: [
+      chatSkill({
+        name: "onyx:deep-research:run",
+        built_in_skill_id: "deep-research",
+        version_id: "research",
+        path: "skills/run",
+      }),
+    ],
+  });
+
+  const builtins = await screen.findByRole("region", {
+    name: sections.builtin,
+  });
+  expect(within(builtins).getByText("deep-research")).toBeVisible();
+  expect(
+    screen.queryByRole("region", { name: sections.plugins })
+  ).not.toBeInTheDocument();
+
+  await user().click(within(builtins).getByText("run"));
+  expect(window.location.pathname + window.location.search).toBe(
+    "/app/customize/plugins/research?skill=skills%2Frun"
+  );
 });
