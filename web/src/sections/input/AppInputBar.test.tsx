@@ -37,6 +37,12 @@ import {
   type ComposedMessage,
   type PendingChatMessage,
 } from "@/lib/chat/types";
+import type { SalesHandoff } from "@/lib/playground-sales/types";
+import {
+  ASK_ADMIN_HANDOFF,
+  NO_HANDOFF,
+  panelHandoff,
+} from "@tests/setup/salesHandoffTestUtils";
 
 function memberTool(overrides: Partial<ToolSnapshot> = {}): ToolSnapshot {
   return {
@@ -125,8 +131,13 @@ jest.mock("@/sections/input/MicrophoneButton", () => ({
     return null;
   },
 }));
+let mockSettings: Record<string, unknown> = { appName: "Onyx" };
 jest.mock("@/lib/settings/hooks", () => ({
-  useSettings: () => ({ appName: "Onyx" }),
+  useSettings: () => mockSettings,
+}));
+let mockHandoff: SalesHandoff = NO_HANDOFF;
+jest.mock("@/lib/playground-sales/hooks", () => ({
+  useSalesHandoff: () => mockHandoff,
 }));
 jest.mock("next/navigation", () => ({
   ...jest.requireActual<typeof import("@tests/setup/mocks/nextNavigation")>(
@@ -274,6 +285,8 @@ beforeEach(() => {
   mockProjectsContext.currentMessageFiles = [];
   mockProjectsContext.setCurrentMessageFiles.mockClear();
   mockChatId = null;
+  mockSettings = { appName: "Onyx" };
+  mockHandoff = NO_HANDOFF;
 });
 
 test("incognito greys out Deep Research and explains why", async () => {
@@ -1618,5 +1631,39 @@ describe("`@` skill mentions", () => {
       message: "review this please",
       mentions: [],
     });
+  });
+});
+
+describe("the playground's read-only week", () => {
+  beforeEach(() => {
+    mockSettings = {
+      appName: "Onyx",
+      is_playground: true,
+      application_status: "read_only",
+    };
+  });
+
+  test("an admin reads why the composer is locked and the way to sales", async () => {
+    mockHandoff = panelHandoff(jest.fn());
+    render(<Composer disabled />);
+
+    expect(screen.getByRole("textbox")).toHaveAttribute(
+      "data-placeholder",
+      "Read-only"
+    );
+    await setupUser().hover(screen.getByRole("textbox"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "The playground is read-only: its trial has ended. Talk to sales."
+    );
+  });
+
+  test("a member is sent to their admin", async () => {
+    mockHandoff = ASK_ADMIN_HANDOFF;
+    render(<Composer disabled />);
+
+    await setupUser().hover(screen.getByRole("textbox"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "The playground is read-only: its trial has ended. Contact your admin."
+    );
   });
 });
