@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Tooltip } from "@opal/components/tooltip/components";
+import { useReadOnlyRegionDisables } from "@opal/core/disabled/context";
 import type { RichStr } from "@opal/types";
 
 // ---------------------------------------------------------------------------
@@ -98,10 +99,16 @@ function useRowHover(): RowHover {
 // Input hooks
 // ---------------------------------------------------------------------------
 
-/** The input is disabled by its own prop or by its row. */
-function useInputDisabled(disabled: boolean | undefined): boolean {
+/** The input is disabled by its own prop, by its row, or by a readable
+ * read-only region around it unless it only helps reading (`readingAid`, such
+ * as a search field). */
+function useInputDisabled(
+  disabled: boolean | undefined,
+  readingAid?: boolean
+): boolean {
   const row = useContext(InputRowContext);
-  return Boolean(disabled) || row.disabled;
+  const regionDisables = useReadOnlyRegionDisables(readingAid);
+  return Boolean(disabled) || row.disabled || regionDisables;
 }
 
 // ---------------------------------------------------------------------------
