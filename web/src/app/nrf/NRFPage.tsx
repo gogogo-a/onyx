@@ -66,6 +66,7 @@ import MultiModelSelector from "@/sections/model-selector/MultiModelSelector";
 import { useTranslations } from "next-intl";
 import { useSettings } from "@/lib/settings/hooks";
 import { resendFiles } from "@/lib/projects/utils";
+import { usePlaygroundReadOnly } from "@/lib/playground-trial/hooks";
 
 const SearchUI = paidTierGated(EESearchUI);
 
@@ -226,6 +227,7 @@ export default function NRFPage({ isSidePanel = false }: NRFPageProps) {
 
   // Refs
   const inputRef = useRef<HTMLDivElement>(null);
+  const playgroundReadOnly = usePlaygroundReadOnly();
   const chatInputBarRef = useRef<AppInputBarHandle | null>(null);
   const submitOnLoadPerformed = useRef<boolean>(false);
 
@@ -648,8 +650,9 @@ export default function NRFPage({ isSidePanel = false }: NRFPageProps) {
                     activeAgent={activeAgent}
                     handleFileUpload={handleFileUpload}
                     disabled={
-                      !llmManager.isLoadingProviders &&
-                      !llmManager.hasAnyProvider
+                      (!llmManager.isLoadingProviders &&
+                        !llmManager.hasAnyProvider) ||
+                      playgroundReadOnly
                     }
                     {...(isSidePanel && {
                       tabReadingEnabled,
