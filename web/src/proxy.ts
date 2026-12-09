@@ -72,8 +72,9 @@ const CSP_HEADER = [
   // googletagmanager.com lets the optional GTM bootstrap (NEXT_PUBLIC_GTM_ENABLED)
   // load gtm.js; GTM-configured downstream tags may need extra origins added.
   strictCspEnabled ? "default-src 'self';" : "",
+  // app.cal.com serves the playground's Talk to sales booking embed.
   strictCspEnabled
-    ? "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com;"
+    ? "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://app.cal.com;"
     : "",
   // The Sentry origin (when configured) is derived from the DSN above.
   strictCspEnabled
@@ -86,7 +87,9 @@ const CSP_HEADER = [
   // worker-src blob: covers pdf.js-style workers and the PostHog session
   // recorder.
   strictCspEnabled ? "worker-src 'self' blob:;" : "",
-  strictCspEnabled ? "frame-src 'self';" : "",
+  strictCspEnabled
+    ? "frame-src 'self' https://app.cal.com https://cal.com;"
+    : "",
 ]
   .filter(Boolean)
   .join(" ");
