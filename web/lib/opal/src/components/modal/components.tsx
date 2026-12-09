@@ -115,6 +115,7 @@ const useModalContext = () => {
 
 type ModalWidth = Extract<SizeVariants, "sm" | "md" | "lg" | "xl" | "full">;
 type ModalHeight = Extract<SizeVariants, "fit" | "sm" | "lg" | "full">;
+type ModalPlacement = "center" | "end";
 
 // ---------------------------------------------------------------------------
 // Content
@@ -127,6 +128,13 @@ interface ModalContentProps extends WithoutStyles<
 
   width?: ModalWidth;
   height?: ModalHeight;
+  /**
+   * `center` (default): a card near the top of the page. `end`: a full-height
+   * panel against the end edge of the viewport that slides in from it; its
+   * width is 28rem (the viewport on small screens) and `width`/`height` do not
+   * apply.
+   */
+  placement?: ModalPlacement;
   /** CSS length limiting the modal height, within the available viewport. */
   maxHeight?: string;
 
@@ -161,6 +169,7 @@ function ModalContent({
   children,
   width = "xl",
   height = "fit",
+  placement = "center",
   maxHeight,
   preventAccidentalClose = true,
   skipOverlay = false,
@@ -270,13 +279,14 @@ function ModalContent({
   // area beside the sidebar) instead of the viewport.
   const { centerX, hasContainerCenter } = useContainerCenter();
 
-  const containerStyle: React.CSSProperties | undefined = hasContainerCenter
-    ? ({
-        left: centerX,
-        "--tw-enter-translate-x": "-50%",
-        "--tw-exit-translate-x": "-50%",
-      } as React.CSSProperties)
-    : undefined;
+  const containerStyle: React.CSSProperties | undefined =
+    hasContainerCenter && placement === "center"
+      ? ({
+          left: centerX,
+          "--tw-enter-translate-x": "-50%",
+          "--tw-exit-translate-x": "-50%",
+        } as React.CSSProperties)
+      : undefined;
 
   const layerStyle =
     depth > 0
@@ -294,10 +304,12 @@ function ModalContent({
       : containerStyle;
 
   const positionerData = {
-    "data-width": width,
+    ...(placement === "center" && { "data-width": width }),
+    "data-placement": placement,
     ...(depth > 0 && { "data-nested": "" }),
     ...(covered && { "data-covered": "" }),
-    ...(!hasContainerCenter && { "data-viewport-centered": "" }),
+    ...(!hasContainerCenter &&
+      placement === "center" && { "data-viewport-centered": "" }),
   };
 
   // Internal handlers are defined after the props spread so callers cannot
