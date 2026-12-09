@@ -160,6 +160,7 @@ def cloud_beat_task_generator(
         # `skip_gated=False` from the beat schedule. A playground tenant in its
         # read-only week is skipped the same way: nothing syncs or indexes while
         # its data waits for deletion.
+        # `num_skipped_gated` counts both, under its old log name.
         paused_tenants: set[str] = get_paused_tenants() if skip_gated else set()
 
         for tenant_id in tenant_ids:
