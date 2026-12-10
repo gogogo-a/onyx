@@ -31,7 +31,10 @@ user and each integration with a Default setting: about 200,000 rows for
 
 An admin turned an integration off with integration.enabled. It stays off
 for everyone: the upgrade deletes its user shares and its group rows, gives
-it the Off (Not available) company setting, and drops the column. The
+it the Off (Not available) company setting, and drops the column. Its
+creator stays only when the creator holds Manage Actions for the whole
+organization; else the integration has no creator, and the admin pages no
+longer show who created it. The
 downgrade adds the column back, on for each integration.
 
 Integrations have no shares that members make: an action manager gives an
@@ -153,6 +156,15 @@ def upgrade() -> None:
         op.execute(
             "UPDATE integration SET installation_policy = 'NOT_AVAILABLE' "
             "WHERE NOT enabled"
+        )
+        # A scoped manager manages an Off integration that it created. A
+        # turned-off integration keeps only a creator who holds Manage Actions
+        # for the whole organization.
+        op.execute(
+            "UPDATE integration SET owner_user_id = NULL WHERE NOT enabled "
+            'AND NOT EXISTS (SELECT 1 FROM "user" u WHERE '
+            "u.id = integration.owner_user_id AND "
+            "u.effective_permissions ?| array['manage:actions', 'admin'])"
         )
         op.execute(
             "INSERT INTO integration__user (integration_id, user_id) "

@@ -41,7 +41,7 @@ from onyx.server.features.integrations.models import (
     OpenApiConfigInput,
     ServerUrlRequest,
 )
-from onyx.server.manage.users import list_all_users_basic_info
+from onyx.server.manage import users as users_api
 from tests.external_dependency_unit.conftest import MakeTestUser
 from tests.external_dependency_unit.craft.db_helpers import (
     add_user_to_group,
@@ -600,26 +600,38 @@ def managed_group(
         db_session.commit()
 
 
+@pytest.mark.parametrize("directory_admin_only", [False, True])
 def test_the_user_picker_offers_the_users_the_caller_can_give_to(
     db_session: Session,
+    make_test_user: MakeTestUser,
     admin: User,
     scoped: User,
     member: User,
     other: User,
     managed_group: UserGroup,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+    directory_admin_only: bool,
 ) -> None:
-    wanted = {admin.id, scoped.id, member.id, other.id}
+    settings = users_api.get_security_settings().model_copy(
+        update={"user_directory_admin_only": directory_admin_only}
+    )
+    monkeypatch.setattr(users_api, "get_security_settings", lambda: settings)
+    action_manager = make_test_user("u15-action-manager")
+    action_manager.effective_permissions = [Permission.MANAGE_ACTIONS.value]
+    db_session.commit()
+    wanted = {admin.id, scoped.id, member.id, other.id, action_manager.id}
 
     def offered(user: User) -> set[UUID]:
         return {
             snapshot.id
-            for snapshot in list_all_users_basic_info(
+            for snapshot in users_api.list_all_users_basic_info(
                 False, user, db_session, manageable_for=Permission.MANAGE_ACTIONS
             )
             if snapshot.id in wanted
         }
 
     assert offered(admin) == wanted
+    assert offered(action_manager) == wanted
     assert offered(scoped) == {scoped.id, member.id}
     assert offered(member) == set()
 

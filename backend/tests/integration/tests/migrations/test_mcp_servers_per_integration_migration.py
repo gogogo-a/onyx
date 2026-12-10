@@ -22,6 +22,13 @@ from onyx.configs.app_configs import (
 )
 from onyx.db.engine.sql_engine import SYNC_DB_API, build_connection_string
 from onyx.db.integration_access import load_user_integration_states
+from onyx.db.models import User
+from onyx.error_handling.exceptions import OnyxError
+from onyx.server.features.integrations import admin_api
+from onyx.server.features.integrations.models import (
+    IntegrationAvailability,
+    IntegrationAvailabilityUpdate,
+)
 from tests.integration.common_utils.reset import downgrade_postgres, upgrade_postgres
 
 BEFORE = "6472d205795d"
@@ -327,15 +334,29 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
 ) -> None:
     suffix = uuid4().hex[:8]
     with engine.begin() as conn:
-        owner, shared = (_insert_user(conn, tag) for tag in ("off-owner", "off-share"))
-        turned_off = _insert_integration(conn, f"turned-off-{suffix}", "AVAILABLE")
+        owner, shared, admin = (
+            _insert_user(conn, tag) for tag in ("off-owner", "off-share", "off-admin")
+        )
+        conn.execute(
+            text('UPDATE "user" SET is_group_manager = true WHERE id = :id'),
+            {"id": owner},
+        )
         conn.execute(
             text(
-                "UPDATE integration SET enabled = false, owner_user_id = :owner "
-                "WHERE id = :id"
+                'UPDATE "user" SET effective_permissions = \'["admin"]\' WHERE id = :id'
             ),
-            {"id": turned_off, "owner": owner},
+            {"id": admin},
         )
+        turned_off = _insert_integration(conn, f"turned-off-{suffix}", "AVAILABLE")
+        by_admin = _insert_integration(conn, f"off-by-admin-{suffix}", "AVAILABLE")
+        for integration_id, creator in ((turned_off, owner), (by_admin, admin)):
+            conn.execute(
+                text(
+                    "UPDATE integration SET enabled = false, owner_user_id = :owner "
+                    "WHERE id = :id"
+                ),
+                {"id": integration_id, "owner": creator},
+            )
         conn.execute(
             text(
                 "INSERT INTO integration__user (integration_id, user_id) "
@@ -409,10 +430,35 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
                 ).scalar_one()
                 == 0
             )
+            # Only a creator who manages actions for everyone stays.
+            assert conn.execute(
+                text(
+                    "SELECT id, owner_user_id FROM integration WHERE id IN "
+                    "(:id, :by_admin) ORDER BY id"
+                ),
+                {"id": turned_off, "by_admin": by_admin},
+            ).all() == [(turned_off, None), (by_admin, admin)]
+        with Session(engine) as db_session:
+            scoped_owner = db_session.get(User, owner)
+            assert scoped_owner is not None
+            with pytest.raises(OnyxError) as error:
+                admin_api.set_integration_availability(
+                    turned_off,
+                    IntegrationAvailabilityUpdate(
+                        state=IntegrationAvailability.OFF,
+                        group_settings=[],
+                        user_ids=[owner],
+                    ),
+                    scoped_owner,
+                    db_session,
+                )
+            # It cannot see the integration, so it is not found.
+            assert error.value.status_code == 404
     finally:
         with engine.begin() as conn:
             conn.execute(
-                text("DELETE FROM integration WHERE id = :id"), {"id": turned_off}
+                text("DELETE FROM integration WHERE id IN (:id, :by_admin)"),
+                {"id": turned_off, "by_admin": by_admin},
             )
             conn.execute(
                 text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}

@@ -407,24 +407,6 @@ def set_integration_user_grants__no_commit(
     db_session.flush()
 
 
-def users_outside_managed_groups(
-    manager: User, user_ids: Iterable[UUID], db_session: Session
-) -> list[UUID]:
-    """The users of ``user_ids``, other than ``manager``, that are in no
-    group that ``manager`` manages."""
-    users = sorted(set(user_ids) - {manager.id})
-    if not users:
-        return []
-    inside = set(
-        db_session.scalars(
-            managed_group_member_ids_subquery(manager).where(
-                User__UserGroup.user_id.in_(users)
-            )
-        )
-    )
-    return [user_id for user_id in users if user_id not in inside]
-
-
 def integrations_outside_manager_scope(
     manager: User, integration_ids: Iterable[int], db_session: Session
 ) -> set[int]:

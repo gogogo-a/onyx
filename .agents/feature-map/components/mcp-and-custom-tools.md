@@ -564,8 +564,9 @@ because they are the user's only way to make an agent's Allow stricter again.
   setting is within that scope; else each write gives 403. The user picker
   reads `GET /users?manageable_for=manage:actions`
   (`server/manage/users.py:list_all_users_basic_info`): every user for an
-  organization-wide manager, the manager and the members of its groups for a
-  scoped one, none for others. And
+  organization-wide manager, also when the user directory is for admins
+  only; the manager and the members of its groups for a scoped one
+  (`db/users.py:get_all_users` with `grantable_by`); none for others. And
   `GET /integrations/agents/{id}` gives the integration ids that a chat of
   the agent uses for the user.
 - Create (`create_integration__no_commit`) writes, in one transaction, the

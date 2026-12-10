@@ -65,7 +65,6 @@ from onyx.db.auth import get_live_users_count
 from onyx.db.engine.sql_engine import get_session, get_session_with_shared_schema
 from onyx.db.enums import AccountType, Permission, PermissionAuthority
 from onyx.db.file_record import get_filerecord_by_file_id_optional
-from onyx.db.integration_access import users_outside_managed_groups
 from onyx.db.memory import list_memory_files, list_memory_line_sources
 from onyx.db.models import User
 from onyx.db.models import UserPreferences as UserPreferencesModel
@@ -954,16 +953,12 @@ def list_all_users_basic_info(
     """``manageable_for``: only the users the caller can give a resource to
     with that permission. A scoped manager gets itself and the members of the
     groups it manages, and a user without the permission gets none."""
-    scoped = False
-    if manageable_for is not None and not (
-        Permission.FULL_ADMIN_PANEL_ACCESS in get_effective_permissions(user)
-        or has_global_permission(user, manageable_for)
-    ):
-        if has_permission(user, manageable_for) is not PermissionAuthority.SCOPED:
-            return []
-        scoped = True
-    elif (
-        get_security_settings().user_directory_admin_only
+    authority = None if manageable_for is None else has_permission(user, manageable_for)
+    if authority is PermissionAuthority.NONE:
+        return []
+    if (
+        authority is None
+        and get_security_settings().user_directory_admin_only
         and Permission.READ_USERS not in get_effective_permissions(user)
     ):
         raise OnyxError(
@@ -971,18 +966,15 @@ def list_all_users_basic_info(
             "You do not have the required permissions for this action.",
         )
 
-    users = get_all_users(db_session)
-    outside = (
-        set(users_outside_managed_groups(user, [u.id for u in users], db_session))
-        if scoped
-        else set()
+    users = get_all_users(
+        db_session,
+        grantable_by=user if authority is PermissionAuthority.SCOPED else None,
     )
     return [
         MinimalUserSnapshot(id=u.id, email=u.email)
         for u in users
         if u.account_type != AccountType.BOT
         and (include_api_keys or not is_api_key_email_address(u.email))
-        and u.id not in outside
     ]
 
 

@@ -17,12 +17,14 @@ from onyx.db.integration_access import (
     set_integration_group_settings__no_commit,
     set_integration_preferences__no_commit,
     set_integration_user_grants__no_commit,
-    users_outside_managed_groups,
 )
 from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import Integration, User
 from onyx.db.persona import get_persona_by_id
-from onyx.db.scoped_permissions import fetch_managed_group_ids
+from onyx.db.scoped_permissions import (
+    fetch_managed_group_ids,
+    users_outside_managed_groups,
+)
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.policy import (
