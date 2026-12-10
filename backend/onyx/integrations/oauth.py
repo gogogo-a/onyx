@@ -29,6 +29,7 @@ from onyx.db.integration import (
     get_integration_by_id,
     lock_integration__no_commit,
 )
+from onyx.db.integration_access import set_integration_preferences__no_commit
 from onyx.db.integration_connection import (
     get_oauth_client,
     upsert_connection__no_commit,
@@ -545,6 +546,12 @@ def complete_integration_oauth(
         _complete_preset(integration, oauth_client, payload, owner_id, code, db_session)
     else:
         _complete_manual(integration, oauth_client, payload, owner_id, code, db_session)
+    if owner_id is not None:
+        # Connect turns the integration on for the user.
+        set_integration_preferences__no_commit(
+            owner_id, [integration.id], True, db_session
+        )
+        db_session.commit()
     return IntegrationOAuthCallbackResult(
         integration_id=integration.id,
         for_organization=for_organization,

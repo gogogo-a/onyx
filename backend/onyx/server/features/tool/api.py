@@ -89,9 +89,6 @@ from onyx.utils.encryption import mask_string
 router = APIRouter(prefix="/tool")
 admin_router = APIRouter(prefix="/admin/tool")
 
-_DEFAULT_CHAT_POLICIES = frozenset(
-    {PluginInstallationPolicy.DEFAULT, PluginInstallationPolicy.REQUIRED}
-)
 _BEARER_TEMPLATE = "Bearer {access_token}"
 
 
@@ -173,15 +170,16 @@ def _set_default_chat(
     integration: Integration, enabled: bool | None, db_session: Session
 ) -> None:
     """Default Chat availability is the company install setting of the
-    integration. On makes it Installed by default for each user, unless it
-    is Required. Off makes an integration that is Installed by default or
-    Required Available; a private integration stays private. The caller
-    locked the integration."""
+    integration. On makes it Required, which is on for each user. Off makes
+    a Required integration Available: each user can turn it on. A private
+    integration stays private. The caller locked the integration."""
     if enabled is None:
         return
-    is_default_chat = integration.installation_policy in _DEFAULT_CHAT_POLICIES
+    is_default_chat = (
+        integration.installation_policy is PluginInstallationPolicy.REQUIRED
+    )
     if enabled and not is_default_chat:
-        integration.installation_policy = PluginInstallationPolicy.DEFAULT
+        integration.installation_policy = PluginInstallationPolicy.REQUIRED
     elif not enabled and is_default_chat:
         integration.installation_policy = PluginInstallationPolicy.AVAILABLE
     db_session.flush()
@@ -267,7 +265,8 @@ def _alias_snapshot(
         oauth_config_id=None,
         oauth_config_name=None,
         enabled=integration.enabled,
-        default_chat_enabled=integration.installation_policy in _DEFAULT_CHAT_POLICIES,
+        default_chat_enabled=integration.installation_policy
+        is PluginInstallationPolicy.REQUIRED,
         integration_id=integration.id,
     )
 
@@ -468,7 +467,7 @@ def _openapi_snapshots(
             )
         snapshot.user_enabled_in_chat = state.turned_on if state is not None else True
         snapshot.default_chat_enabled = (
-            integration.installation_policy in _DEFAULT_CHAT_POLICIES
+            integration.installation_policy is PluginInstallationPolicy.REQUIRED
         )
         if include_managed:
             snapshot.permissions = tool_permissions(can_manage=can_manage)

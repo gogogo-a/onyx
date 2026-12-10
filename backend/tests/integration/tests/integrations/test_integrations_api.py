@@ -122,14 +122,14 @@ _ADMIN_ROUTES = [
     ("GET", ""),
     ("GET", "/presets"),
     ("GET", "/requested"),
+    ("GET", "/mcp-apps"),
     ("POST", "/openapi-import"),
     ("POST", "/graphql-introspect"),
     ("POST", ""),
     ("GET", "/{id}"),
     ("PATCH", "/{id}"),
     ("DELETE", "/{id}"),
-    ("PUT", "/{id}/installation-policy"),
-    ("PUT", "/{id}/group-settings"),
+    ("PUT", "/{id}/availability"),
     ("GET", "/{id}/actions"),
     ("PUT", "/{id}/actions"),
     ("POST", "/{id}/actions/refresh"),
@@ -237,9 +237,9 @@ def test_member_routes(
         action.user_policy is None
         for action in IntegrationManager.get_grants(detail.id, basic_user).actions
     )
-    assert IntegrationManager.disconnect(detail.id, basic_user)["state"] == (
-        "not_connected"
-    )
+    disconnected = IntegrationManager.disconnect(detail.id, basic_user)
+    assert disconnected["status"]["state"] == "not_connected"
+    assert disconnected["access"]["reason"] == "turned_off"
 
     IntegrationManager.update(
         detail.id, {"users_can_save_always_allow": False}, admin_user
@@ -534,8 +534,8 @@ def test_integration_switch_and_install_setting(
     )
     assert mobile_ids.json() == [str(value) for value in agent_ids.json()]
 
-    policy_url = f"{API_SERVER_URL}/admin/integrations/{detail.id}/installation-policy"
-    body = {"installation_policy": "REQUIRED"}
+    policy_url = f"{API_SERVER_URL}/admin/integrations/{detail.id}/availability"
+    body = {"state": "required"}
     assert client.put(
         policy_url, json=body, headers=basic_user.headers
     ).status_code == (403)
@@ -554,8 +554,8 @@ def test_owner_shares_and_publishes_a_private_integration(
     )
     created.append(detail.id)
     access_url = f"{API_SERVER_URL}/integrations/{detail.id}/access"
-    policy_url = f"{API_SERVER_URL}/admin/integrations/{detail.id}/installation-policy"
-    available = {"installation_policy": "AVAILABLE"}
+    policy_url = f"{API_SERVER_URL}/admin/integrations/{detail.id}/availability"
+    available = {"state": "available"}
     # The share routes need Manage actions.
     assert client.get(access_url, headers=basic_user.headers).status_code == 403
     assert (
@@ -592,7 +592,7 @@ def test_owner_shares_and_publishes_a_private_integration(
 
     published = client.put(policy_url, json=available, headers=admin_user.headers)
     assert published.status_code == 200, published.text
-    assert published.json() == {"installation_policy": "AVAILABLE"}
+    assert published.json()["installation_policy"] == "AVAILABLE"
     assert (
         IntegrationManager.get_admin(detail.id, admin_user).access.shared_with_everyone
         is True

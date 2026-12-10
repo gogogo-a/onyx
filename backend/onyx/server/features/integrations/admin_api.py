@@ -11,10 +11,7 @@ from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import Integration, User
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
-from onyx.integrations.access import (
-    set_company_policy__no_commit,
-    set_group_settings__no_commit,
-)
+from onyx.integrations.access import set_availability__no_commit
 from onyx.integrations.connection_models import ConnectionState
 from onyx.integrations.connections import (
     IntegrationStatus,
@@ -50,9 +47,9 @@ from onyx.server.features.integrations.models import (
     GraphQLIntrospectRequest,
     IntegrationActionsResponse,
     IntegrationActionsUpdate,
+    IntegrationAvailability,
+    IntegrationAvailabilityUpdate,
     IntegrationCreate,
-    IntegrationGroupSettingsUpdate,
-    IntegrationInstallationPolicy,
     IntegrationUpdate,
     McpAppView,
     OpenApiConfigView,
@@ -174,43 +171,19 @@ def delete_integration(
     return Response(status_code=204)
 
 
-@router.put("/{integration_id}/installation-policy")
-def set_integration_installation_policy(
+@router.put("/{integration_id}/availability")
+def set_integration_availability(
     integration_id: int,
-    request: IntegrationInstallationPolicy,
-    user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
-    db_session: Session = Depends(get_session),
-) -> IntegrationInstallationPolicy:
-    integration = get_manageable_integration(
-        user, integration_id, db_session, lock=True
-    )
-    if request.installation_policy != integration.installation_policy:
-        _refuse_while_needs_setup(integration, db_session)
-    set_company_policy__no_commit(integration, request.installation_policy, db_session)
-    db_session.commit()
-    return request
-
-
-@router.put("/{integration_id}/group-settings")
-def set_integration_group_settings(
-    integration_id: int,
-    request: IntegrationGroupSettingsUpdate,
+    request: IntegrationAvailabilityUpdate,
     user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
     db_session: Session = Depends(get_session),
 ) -> AdminIntegrationDetail:
     integration = get_manageable_integration(
         user, integration_id, db_session, lock=True
     )
-    _refuse_while_needs_setup(integration, db_session)
-    set_group_settings__no_commit(
-        user,
-        integration,
-        {
-            setting.group_id: setting.installation_policy
-            for setting in request.group_settings
-        },
-        db_session,
-    )
+    if request.state is not IntegrationAvailability.OFF or request.group_settings:
+        _refuse_while_needs_setup(integration, db_session)
+    set_availability__no_commit(user, integration, request, db_session)
     db_session.commit()
     return admin_detail(user, integration, db_session)
 

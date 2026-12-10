@@ -161,7 +161,7 @@ can use Onyx's own client (`onyx_client`, false by default), and for Onyx's own
 client the approved scopes (`onyx_client_scopes`) and the issuer of the
 vendor's authorization server. `integration.mcp_app` names the app. A product
 has a row, with its `product_key`, only after it is first on: create with
-`config.preset` makes a row for each product that is on, and
+`config.mcp_app` makes a row for each product that is on, and
 `config.products` turns products on or off and changes their URLs. A row that
 goes off stays, off. The admin view lists a catalog product with no row as off,
 at the catalog URL, and a row whose product the catalog no longer has with the
@@ -173,9 +173,14 @@ policies. An app with `needs_oauth_client`, no client ID and no Onyx client is
 not set up: the admin sees the reason `missing_client`, members cannot use it,
 and a sign-in does not start.
 `GET /integrations/mcp-apps` and `GET /admin/integrations/mcp-apps` list the
-catalog (`service.mcp_app_views`). A member can add an app with
+catalog (`service.mcp_app_views`). Each app carries the caller's `access`
+(the state and reason of the caller's integration of the app, else
+not_connected and never_connected when the caller can add it, else
+not_available and not_set_up) and `can_set_up` (a global action manager with
+no integration of the app). A member can add an app with
 `needs_oauth_client` false for themselves
-(`POST /integrations/mcp-apps/{app_key}`). An app signs in in DISCOVERY mode:
+(`POST /integrations/mcp-apps/{app_key}`). The member view of an app has no
+`server_url`: its products are its servers. An app signs in in DISCOVERY mode:
 with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
 (`MCP_APP_<VENDOR>_CLIENT_ID` and `_CLIENT_SECRET`). Onyx's own client is never
 stored: an app's OAuth client row with no client ID uses it
@@ -362,10 +367,17 @@ it.
   the most open setting of the user's groups wins. The owner and a share get
   at least AVAILABLE.
 - The user's on/off choice is a `user_integration_preference` row. REQUIRED is
-  always on, DEFAULT is on unless the user turned it off, and AVAILABLE is on
-  only when the user turned it on.
+  always on, and AVAILABLE is on only when the user turned it on. An
+  integration has no DEFAULT setting: the integration routes refuse it
+  (`server/features/integrations/models.py:IntegrationPolicy`).
+- Connect turns an integration on for the user: the user's own connection
+  (`save_connection_fields__no_commit`, `complete_integration_oauth`) or
+  `PUT /integrations/{id}/enabled` for a shared or no sign-in. Disconnect
+  (`DELETE /integrations/{id}/connection`,
+  `integrations/access.py:disconnect_integration__no_commit`) turns it off and deletes the
+  user's connection of an individual sign-in. A Required integration stays on.
 - `integration.enabled = false` turns the integration off for each user. The
-  access stays.
+  access stays. Only rows from before the availability route have it.
 - A share gives use only. Each share row is saved as VIEWER
   (`replace_integration_shares__no_commit`).
 - A plugin gives no access to an integration, and no code names an
@@ -533,16 +545,18 @@ because they are the user's only way to make an agent's Allow stricter again.
   `integrations/access.py`):
   `PUT /integrations/{id}/enabled` writes the user's on/off choice (Required
   cannot go off; no access gives 404),
-  `PUT /admin/integrations/{id}/installation-policy` sets
-  `integration.installation_policy` (organization-wide manage-actions;
-  NOT_AVAILABLE makes the integration private),
+  `PUT /admin/integrations/{id}/availability` sets who gets the integration
+  in one write (organization-wide manage-actions): `state` off, available
+  or required is the company setting (off is NOT_AVAILABLE, which makes the
+  integration private), `group_settings` changes groups, and the write sets
+  `integration.enabled`. Only off is allowed while the setup is not done,
   `GET`/`PUT /integrations/{id}/access` reads and replaces the shares of a
   private integration (a user for whom `manages_integration` is true; the
   share rules of plugins apply through `db/plugin.py:check_access_change`),
   and `GET /integrations/agents/{id}` gives the integration ids that a chat
   of the agent uses for the user. Share refuses an integration that is not
   private with 400. Publish to Org has no route of its own: it sends
-  AVAILABLE to the installation-policy route, and the shares stay.
+  available to the availability route, and the shares stay.
 - Create (`create_integration__no_commit`) writes, in one transaction, the
   API kind row (the OpenAPI `tool` row, the GraphQL `api_app` row, or the
   preset `external_app`), then the `integration` row with exactly one of
@@ -667,9 +681,8 @@ because they are the user's only way to make an agent's Allow stricter again.
   comes from the `api_app` row. Plain headers become a shared
   API key connection; `passthrough_auth` is `onyx_login`; `oauth_config_id` is
   refused; `default_chat_enabled` is true when `integration.installation_policy`
-  is DEFAULT or REQUIRED. A write of true sets DEFAULT unless it is one of
-  these; false sets one of these to AVAILABLE; a private integration stays
-  private on false. `PATCH /tool/{id}/preferences` writes the user's on/off
+  is REQUIRED. A write of true sets REQUIRED; false sets a Required
+  integration to AVAILABLE. `PATCH /tool/{id}/preferences` writes the user's on/off
   choice on the integration. A
   save of an OAuth integration keeps its sign-in when the headers and
   `passthrough_auth` are the values the read returned, and refuses others.

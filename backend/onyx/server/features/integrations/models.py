@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from onyx.db.enums import (
     IntegrationAuthMethod,
@@ -19,6 +19,19 @@ from onyx.integrations.mcp_apps import McpAppSetupStep
 from onyx.integrations.models import EffectivePolicy
 from onyx.oauth.models import SafeOAuthReturnPath
 from onyx.server.features.mcp.models import HeaderTemplate
+
+
+def _not_default(policy: PluginInstallationPolicy) -> PluginInstallationPolicy:
+    if policy is PluginInstallationPolicy.DEFAULT:
+        raise ValueError(
+            "An integration has no Default setting. Use AVAILABLE: each member "
+            "connects it."
+        )
+    return policy
+
+
+# An install setting of an integration. DEFAULT is for plugins only.
+IntegrationPolicy = Annotated[PluginInstallationPolicy, AfterValidator(_not_default)]
 
 
 class IntegrationShape(str, Enum):
@@ -87,7 +100,16 @@ class AdminIntegrationState(str, Enum):
     NEEDS_SETUP = "needs_setup"
     # Not offered to the company: turned off, or Not available.
     OFF = "off"
-    # Members can connect it. The Installed setting also shows as this.
+    # Members can connect it.
+    AVAILABLE = "available"
+    REQUIRED = "required"
+
+
+class IntegrationAvailability(str, Enum):
+    """The company setting that an admin writes. Off is Not available: only
+    the owner, the shares and the groups with their own setting keep it."""
+
+    OFF = "off"
     AVAILABLE = "available"
     REQUIRED = "required"
 
@@ -104,8 +126,7 @@ class IntegrationAccess(BaseModel):
     required: bool = False
     installation_policy: PluginInstallationPolicy
     user_choice: bool | None
-    # The choice under the install setting. A Required integration is on,
-    # and a Default one is on until the user turns it off.
+    # On for the user: Required, or the user connected it.
     user_enabled: bool
     owner_email: str | None
     is_owner: bool
@@ -149,8 +170,8 @@ class MemberIntegration(BaseModel):
     credential_values: dict[str, str]
     external_app_id: int | None
     service_urls: list[str]
-    # The server that a sign-in discovers OAuth from.
-    mcp_server_id: int | None
+    # The URL of an MCP server added by URL. None for an MCP app: its
+    # products are its servers.
     server_url: str | None
     # For matching plugin servers on the server only; members never see it.
     extra_server_urls: list[str] = Field(default=[], exclude=True)
@@ -195,7 +216,7 @@ class McpAppProductInput(BaseModel):
 
 class McpServerConfigInput(BaseModel):
     """An MCP server at ``server_url``, or an MCP app of the catalog
-    (``preset``), which has one MCP server for each product."""
+    (``mcp_app``), which has one MCP server for each product."""
 
     shape: Literal[IntegrationShape.MCP_SERVER] = IntegrationShape.MCP_SERVER
     server_url: str | None = None
@@ -204,17 +225,17 @@ class McpServerConfigInput(BaseModel):
     # each tool call. None keeps the stored value (off for a new server).
     sends_chat_file_ids: bool | None = None
     # The key of an MCP app in GET /admin/integrations/mcp-apps.
-    preset: str | None = None
+    mcp_app: str | None = None
     # The products to change. A product left out keeps its setting. On a
     # create, each product that is on by default and that the OAuth client
     # can use is on.
     products: list[McpAppProductInput] | None = None
 
     @model_validator(mode="after")
-    def _server_url_or_preset(self) -> "McpServerConfigInput":
-        if (self.server_url is None) == (self.preset is None):
-            raise ValueError("Send a server URL or an MCP app preset.")
-        if self.products is not None and self.preset is None:
+    def _server_url_or_mcp_app(self) -> "McpServerConfigInput":
+        if (self.server_url is None) == (self.mcp_app is None):
+            raise ValueError("Send a server URL or an MCP app.")
+        if self.products is not None and self.mcp_app is None:
             raise ValueError("Only an MCP app has products.")
         return self
 
@@ -237,7 +258,7 @@ class McpServerConfigView(BaseModel):
     server_url: str
     transport: MCPTransport
     sends_chat_file_ids: bool
-    preset: str | None = None
+    mcp_app: str | None = None
     products: list[McpAppProductView] = []
     # The integration signs in with Onyx's own OAuth client.
     uses_onyx_client: bool = False
@@ -336,7 +357,6 @@ class AdminIntegration(BaseModel):
     name: str
     description: str | None
     preset_id: str | None
-    enabled: bool
     auth_mode: IntegrationAuthMode
     auth_method: IntegrationAuthMethod | None
     installation_policy: PluginInstallationPolicy
@@ -367,13 +387,16 @@ class IntegrationGroupSettingView(BaseModel):
 class IntegrationGroupSettingChange(BaseModel):
     group_id: int
     # None removes the setting; the group then gets the company setting.
-    installation_policy: PluginInstallationPolicy | None
+    installation_policy: IntegrationPolicy | None
 
 
-class IntegrationGroupSettingsUpdate(BaseModel):
-    """The groups to change. A group left out keeps its setting."""
+class IntegrationAvailabilityUpdate(BaseModel):
+    """Who gets an integration, in one write: the company setting, and the
+    groups to change. A group left out keeps its setting. The write also
+    turns on an integration that an admin turned off."""
 
-    group_settings: list[IntegrationGroupSettingChange]
+    state: IntegrationAvailability
+    group_settings: list[IntegrationGroupSettingChange] = []
 
     @field_validator("group_settings")
     @classmethod
@@ -410,6 +433,11 @@ class McpAppCatalogProduct(BaseModel):
     reason: IntegrationStateReason | None = None
 
 
+class McpAppAccess(BaseModel):
+    state: MemberIntegrationState
+    reason: IntegrationStateReason | None = None
+
+
 class McpAppView(BaseModel):
     """One MCP app of the catalog, for the setup page."""
 
@@ -427,6 +455,13 @@ class McpAppView(BaseModel):
     # The caller can add the app: a member only an app with no OAuth client
     # to enter, and only when they have none of it yet.
     can_add: bool
+    # What the caller gets from the app: the state of its integration, else
+    # not_connected (never_connected) when the caller can add it, else
+    # not_available (not_set_up).
+    access: McpAppAccess
+    # The caller can manage integrations and can set up the app for the
+    # organization.
+    can_set_up: bool
     # The redirect URI to register with the vendor's OAuth client.
     redirect_uri: str
     console_url: str | None
@@ -451,7 +486,7 @@ class PresetView(BaseModel):
 
 class IntegrationCreate(BaseModel):
     for_organization: bool = False
-    installation_policy: PluginInstallationPolicy | None = None
+    installation_policy: IntegrationPolicy | None = None
     name: str
     description: str | None = None
     auth_mode: IntegrationAuthMode
@@ -467,7 +502,6 @@ class IntegrationUpdate(BaseModel):
 
     name: str | None = None
     description: str | None = None
-    enabled: bool | None = None
     auth_mode: IntegrationAuthMode | None = None
     auth_method: IntegrationAuthMethod | None = None
     credential_fields: list[CredentialField] | None = None
@@ -523,10 +557,6 @@ class AgentIntegrationOption(BaseModel):
 
 class IntegrationEnableRequest(BaseModel):
     enabled: bool
-
-
-class IntegrationInstallationPolicy(BaseModel):
-    installation_policy: PluginInstallationPolicy
 
 
 class IntegrationSharesUpdate(BaseModel):

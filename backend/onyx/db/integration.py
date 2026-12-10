@@ -65,11 +65,18 @@ def list_integrations(db_session: Session) -> list[Integration]:
     return list(db_session.scalars(select(Integration).order_by(Integration.id)).all())
 
 
-def list_integration_ids_of_mcp_app(mcp_app: str, db_session: Session) -> set[int]:
-    """The integrations of the catalog MCP app ``mcp_app``."""
-    return set(
+def list_mcp_app_integrations(
+    integration_ids: Collection[int], db_session: Session
+) -> list[Integration]:
+    """The integrations of catalog MCP apps among ``integration_ids``, by
+    id."""
+    return list(
         db_session.scalars(
-            select(Integration.id).where(Integration.mcp_app == mcp_app)
+            select(Integration)
+            .where(
+                Integration.id.in_(integration_ids), Integration.mcp_app.is_not(None)
+            )
+            .order_by(Integration.id)
         ).all()
     )
 

@@ -341,9 +341,13 @@ class RequestedPlugin(BaseModel):
 
 
 class RequestedServer(BaseModel):
+    """A server that plugins need and no integration serves, or an app of the
+    catalog (``mcp_app``) for all the servers of the app that they need."""
+
     name: str
     url: str
     transport: str | None
+    mcp_app: str | None = None
     plugins: list[RequestedPlugin]
 
 

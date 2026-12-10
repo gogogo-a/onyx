@@ -20,7 +20,7 @@ Group or user restriction needs EE.
   private one) with the type chip (`sections/integrations/integrationLabels.ts:useKindBadge`) and a
   status badge only when not ready, then Install Setting and the row menu
   (`sections/integrations/IntegrationAdminMenu.tsx`, also the detail page
-  header menu: View details in a table row, Turn on for an integration that is off, Uninstall; the name and description have no edit control)
+  header menu: View details in a table row, Uninstall; the name and description have no edit control)
   (ten to a page through `sections/customize/AdminTable.tsx`, the same
   `SearchableTable` as Admin Skills and Plugins: the search in the bar above
   the rows, the selected count at its start, and the `AdminBulkMenu` "…"
@@ -30,10 +30,11 @@ Group or user restriction needs EE.
   lists `GET /admin/integrations/requested`, from
   `integrations/plugin_needs.py:requested_servers`: the not_added needs of the
   published versions of Organization library and company marketplace plugins,
-  one row per `mcp_server_match_key`, filtered by the page search, with an
+  one row per `mcp_server_match_key`, or one row per catalog app (`mcp_app`)
+  for the servers of an app, filtered by the page search, with an
   Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only) (Install Setting is shown as Not
-  available and locked while its `state` is `needs_setup`; `PUT .../installation-policy`
-  and `PUT .../group-settings` refuse a change then, and the stored setting applies after setup); a type filter and
+  available and locked while its `state` is `needs_setup`; `PUT .../availability`
+  refuses all but off then); a type filter and
   search. The "Add"
   menu (here and on the Customize Integrations tab) has MCP server, Custom
   API and From catalog. Built-in apps (presets) are added from From catalog
@@ -59,14 +60,14 @@ Group or user restriction needs EE.
   else adds "For me".
   The install setting select (`sections/integrations/IntegrationInstallSetting.tsx`,
   in the list) is the company setting; a global action
-  manager changes it through `PUT /admin/integrations/{id}/installation-policy`.
+  manager changes it through `PUT /admin/integrations/{id}/availability`.
   Not available keeps the integration private: its owner and its shares use it.
   A plugin holds skills only. The detail page header's Share opens
   `sections/plugins/ShareIntegrationModal.tsx` with `organization`: the people
   shares of a private integration, and for a global action manager the
   install setting and Group Access (`SkillGroupAccess`, through
-  `PUT /admin/integrations/{id}/group-settings`). Save stores them in that
-  order; Overview shows them as facts. The member list shows an integration with a group setting as No
+  the same `PUT /admin/integrations/{id}/availability`). Save stores them in
+  one write; Overview shows them as facts. The member list shows an integration with a group setting as No
   access to a user outside those groups, below the usable ones; a private
   integration stays hidden. The detail page
   `/admin/integrations/[id]` has Overview (name, description, owner, install
@@ -241,7 +242,7 @@ Group or user restriction needs EE.
   integration (`access.can_manage`) gets a "..." menu with Share
   (`sections/plugins/ShareIntegrationModal.tsx`: specific people, groups in
   EE, no permission picker, `PUT /integrations/{id}/access`) and Publish to Org
-  (`PUT /admin/integrations/{id}/installation-policy` with `AVAILABLE`, off
+  (`PUT /admin/integrations/{id}/availability` with `available`, off
   without global manage:actions). A row opens
   `/app/customize/integrations/[id]` (`sections/customize/CustomizeIntegrationPage.tsx`)
   as a subpage under Integrations > name (`sections/customize/CustomizePanel.tsx`): the name,
@@ -478,7 +479,7 @@ only the configuration of a chat that does not exist yet.
 1. `default-chat-is-persona-tool` **Default Chat for an integration is its
    company install setting** (`integration.installation_policy`). Built-in
    tools are `Persona__Tool` rows on the default assistant. The
-   `/admin/tool/custom` aliases map `default_chat_enabled` to DEFAULT
+   `/admin/tool/custom` aliases map `default_chat_enabled` to REQUIRED
    (`server/features/tool/api.py:_set_default_chat`).
 2. `default-chat-full-admin-only` **Only `FULL_ADMIN_PANEL_ACCESS` changes the
    built-in tools of Default Chat.**
@@ -486,9 +487,9 @@ only the configuration of a chat that does not exist yet.
    `/admin/default-assistant` routes enforce it. An omitted
    `default_chat_enabled` leaves the selection unchanged. Integrations reach
    Default Chat another way: an organization-wide action manager sets an
-   install setting of Installed or Required, for the company or a group
-   (`PUT /admin/integrations/{id}/installation-policy` and `.../group-settings`),
-   and each user's on/off choice applies.
+   install setting of Available or Required, for the company or a group
+   (`PUT /admin/integrations/{id}/availability`), and each user's on/off
+   choice applies.
 3. `default-assistant-lock` **Built-in tool writes follow the default-assistant
    lock rule.** [[agents-personas]] owns that rule. On the web,
    `web/src/lib/agents/hooks.ts:enqueueDefaultAssistantSave` orders saves from
@@ -513,11 +514,8 @@ only the configuration of a chat that does not exist yet.
    never writes `Persona__Tool` or agent settings. A new action follows the
    admin default row and the agent's `default` setting.
 7. `no-workspace-enable-from-url` **A URL never turns an integration on.**
-   Only `PATCH /admin/integrations/{id}` with `enabled` changes it. The admin
-   page has no control to turn one off (uninstall it instead); an integration
-   that is off shows Off, a "Turn on" button in the detail page header and a
-   "Turn on" item in its table row menu. A query flag alone must
-   never enable tools for the whole workspace.
+   Only `PUT /admin/integrations/{id}/availability` changes who gets it. A
+   query flag alone must never enable tools for the whole workspace.
 8. `connection-status-is-credential-state` **`connection_status` is credential
    state, not a UI decision.** It is `not_connected`, `connected` or
    `reauth_required`, and null only without a user. Whether a Connect action

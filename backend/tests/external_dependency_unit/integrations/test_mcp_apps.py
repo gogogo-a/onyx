@@ -33,6 +33,7 @@ from onyx.db.integration_connection import get_connection, get_oauth_client
 from onyx.db.models import Integration, User
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations import mcp_apps
+from onyx.integrations.access import disconnect_integration__no_commit
 from onyx.integrations.call_credentials import resolve_call_credentials
 from onyx.integrations.connections import ConnectionProblem
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
@@ -57,6 +58,7 @@ from onyx.server.features.integrations.models import (
     IntegrationStateReason,
     IntegrationUpdate,
     McpAppProductInput,
+    McpAppView,
     McpServerConfigInput,
     McpServerConfigView,
     MemberIntegrationState,
@@ -160,7 +162,7 @@ def _create(
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
             auth_method=IntegrationAuthMethod.OAUTH2,
             oauth_client=oauth_client,
-            config=McpServerConfigInput(preset=GOOGLE, products=products),
+            config=McpServerConfigInput(mcp_app=GOOGLE, products=products),
         ),
         db_session,
     )
@@ -179,7 +181,7 @@ def _set_products(
         admin,
         integration.id,
         IntegrationUpdate(
-            config=McpServerConfigInput(preset=GOOGLE, products=list(products))
+            config=McpServerConfigInput(mcp_app=GOOGLE, products=list(products))
         ),
         db_session,
     )
@@ -330,7 +332,7 @@ def test_create_from_a_preset_adds_one_server_for_each_product(
     ]
     config = admin_detail(admin, integration, db_session).config
     assert isinstance(config, McpServerConfigView)
-    assert config.preset == GOOGLE and config.server_url == catalog[0].url
+    assert config.mcp_app == GOOGLE and config.server_url == catalog[0].url
     assert all(product.allowed for product in config.products)
     assert [
         view.key
@@ -354,7 +356,7 @@ def test_each_catalog_product_prefixes_its_action_keys(
 
 def test_a_preset_and_a_server_url_together_are_refused() -> None:
     with pytest.raises(ValidationError):
-        McpServerConfigInput(preset=GOOGLE, server_url="https://example.com/mcp")
+        McpServerConfigInput(mcp_app=GOOGLE, server_url="https://example.com/mcp")
 
 
 def test_rename_keeps_the_product_names(db_session: Session, admin: User) -> None:
@@ -725,6 +727,71 @@ def test_a_member_adds_an_app_that_needs_no_admin_setup(
         add_member_mcp_app__no_commit(member, "linear", db_session)
     with pytest.raises(OnyxError):
         add_member_mcp_app__no_commit(member, GOOGLE, db_session)
+
+
+def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
+    db_session: Session, admin: User, make_test_user: MakeTestUser
+) -> None:
+    member = make_test_user("mcp-app-catalog-member")
+
+    def views(user: User) -> dict[str, McpAppView]:
+        return {
+            view.key: view for view in mcp_app_views(user, db_session, for_admin=False)
+        }
+
+    linear = views(member)["linear"]
+    assert (linear.access.state, linear.access.reason, linear.can_set_up) == (
+        MemberIntegrationState.NOT_CONNECTED,
+        IntegrationStateReason.NEVER_CONNECTED,
+        False,
+    )
+    google = views(member)[GOOGLE]
+    if google.integration_id is None:
+        assert (google.access.state, google.access.reason) == (
+            MemberIntegrationState.NOT_AVAILABLE,
+            IntegrationStateReason.NOT_SET_UP,
+        )
+    assert views(admin)["linear"].can_set_up is (
+        views(admin)["linear"].integration_id is None
+    )
+
+    integration = add_member_mcp_app__no_commit(member, "linear", db_session)
+    db_session.commit()
+    linear = views(member)["linear"]
+    access = member_view(member, integration, db_session).access
+    assert (linear.access.state, linear.access.reason) == (access.state, access.reason)
+
+
+def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
+    db_session: Session, admin: User, vendor: str, make_test_user: MakeTestUser
+) -> None:
+    member = make_test_user("mcp-app-connect-member")
+    integration = _create(
+        db_session, admin, _products(vendor), policy=PluginInstallationPolicy.AVAILABLE
+    )
+    view = member_view(member, integration, db_session)
+    # The product list is the truth of an app: it has no one server URL.
+    assert view.server_url is None
+    assert (view.access.state, view.access.user_enabled) == (
+        MemberIntegrationState.NOT_CONNECTED,
+        False,
+    )
+
+    _sign_in(db_session, vendor, integration, member)
+
+    access = member_view(member, integration, db_session).access
+    assert (access.state, access.user_enabled) == (
+        MemberIntegrationState.CONNECTED,
+        True,
+    )
+    disconnect_integration__no_commit(member, integration, db_session)
+    db_session.commit()
+    access = member_view(member, integration, db_session).access
+    assert (access.state, access.reason) == (
+        MemberIntegrationState.NOT_CONNECTED,
+        IntegrationStateReason.TURNED_OFF,
+    )
+    assert get_connection(db_session, integration.id, member.id) is None
 
 
 def test_admin_states_and_the_required_flag(

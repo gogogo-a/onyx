@@ -9,11 +9,11 @@ from sqlalchemy.orm import Session
 from onyx.auth.permissions import require_permission
 from onyx.db.engine.sql_engine import get_session
 from onyx.db.enums import Permission
-from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import User
 from onyx.integrations.access import (
     agent_integration_ids_for_user,
     check_private,
+    disconnect_integration__no_commit,
     integration_shares_view,
     set_integration_enabled__no_commit,
     share_integration__no_commit,
@@ -144,13 +144,10 @@ def set_integration_enabled(
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
 ) -> MemberIntegration:
-    set_integration_enabled__no_commit(
-        user, integration_id, request.enabled, db_session
-    )
+    integration = get_member_integration(user, integration_id, db_session)
+    set_integration_enabled__no_commit(user, integration, request.enabled, db_session)
     db_session.commit()
-    return member_view(
-        user, get_member_integration(user, integration_id, db_session), db_session
-    )
+    return member_view(user, integration, db_session)
 
 
 @router.get("/{integration_id}/access")
@@ -201,11 +198,11 @@ def delete_member_connection(
     integration_id: int,
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
-) -> IntegrationStatus:
+) -> MemberIntegration:
     integration = get_member_integration(user, integration_id, db_session)
-    delete_connection__no_commit(db_session, integration.id, user.id)
+    disconnect_integration__no_commit(user, integration, db_session)
     db_session.commit()
-    return integration_status(integration, user, db_session)
+    return member_view(user, integration, db_session)
 
 
 @action_policies_router.get("/integration/{integration_id}")

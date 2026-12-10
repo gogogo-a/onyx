@@ -19,6 +19,13 @@ mcp_server__user_group: an integration holds its own access. Its rows have no
 cascade and would block the delete of an integration, so the upgrade deletes
 them.
 
+An integration has no Default install setting: a member turns an Available
+integration on. So that members keep the integrations that they have on, the
+upgrade saves an on choice for each user whose setting of an integration is
+Default and who has no choice saved, then turns each Default setting of an
+integration, and of its groups, into Available. The downgrade keeps them
+Available.
+
 The whole upgrade runs in with_bounded_lock_wait in the schema's migration
 transaction. mcp_server, integration and integration_action hold a few rows
 for each MCP server and tool of a tenant. Admin changes and tool syncs write
@@ -54,6 +61,59 @@ _KIND_ROW_RULE = (
     "THEN num_nonnulls(external_app_id, tool_id, api_app_id) = 0 "
     "ELSE num_nonnulls(external_app_id, coalesce(tool_id, api_app_id)) = 1 END"
 )
+
+_RANK = (
+    "CASE {} WHEN 'REQUIRED' THEN 3 WHEN 'DEFAULT' THEN 2 "
+    "WHEN 'AVAILABLE' THEN 1 WHEN 'NOT_AVAILABLE' THEN 0 END"
+)
+# The install setting rule of onyx.db.plugin_access: a user in no non-default
+# group gets the company setting; a user with a non-default group that gives
+# no setting gets the most open of the company and group settings; else the
+# most open group setting. Rank 2 is Default. The owner and the shares get at
+# least Available, which does not change a Default.
+_SAVE_DEFAULT_CHOICES = f"""
+WITH candidate AS (
+    SELECT id, {_RANK.format("installation_policy")} AS company_rank
+    FROM integration
+    WHERE installation_policy = 'DEFAULT'
+       OR id IN (
+           SELECT integration_id FROM integration__user_group
+           WHERE installation_policy = 'DEFAULT'
+       )
+),
+user_groups AS (
+    SELECT ug.user_id, count(*) AS groups
+    FROM user__user_group ug
+    JOIN user_group g ON g.id = ug.user_group_id
+    WHERE NOT g.is_default
+    GROUP BY ug.user_id
+),
+group_rows AS (
+    SELECT ug.user_id, r.integration_id,
+        max({_RANK.format("r.installation_policy")})
+            FILTER (WHERE NOT g.is_default) AS max_rank,
+        count(r.installation_policy) FILTER (WHERE NOT g.is_default)
+            AS setting_groups
+    FROM integration__user_group r
+    JOIN user__user_group ug ON ug.user_group_id = r.user_group_id
+    JOIN user_group g ON g.id = ug.user_group_id
+    WHERE r.integration_id IN (SELECT id FROM candidate)
+    GROUP BY ug.user_id, r.integration_id
+)
+INSERT INTO user_integration_preference (user_id, integration_id, enabled)
+SELECT u.id, c.id, true
+FROM "user" u
+CROSS JOIN candidate c
+LEFT JOIN user_groups ugc ON ugc.user_id = u.id
+LEFT JOIN group_rows gr ON gr.user_id = u.id AND gr.integration_id = c.id
+WHERE CASE
+    WHEN coalesce(ugc.groups, 0) = 0 THEN c.company_rank
+    WHEN coalesce(gr.setting_groups, 0) < ugc.groups
+        THEN greatest(gr.max_rank, c.company_rank)
+    ELSE gr.max_rank
+END = 2
+ON CONFLICT (user_id, integration_id) DO NOTHING
+"""
 
 
 def upgrade() -> None:
@@ -116,6 +176,15 @@ def upgrade() -> None:
         op.drop_column("integration", "mcp_server_id")
         op.create_check_constraint(  # migration-design: allow not-valid - integration holds a few admin-written rows per tenant; the check reads its rows in this transaction
             _KIND_ROW_CHECK, "integration", _KIND_ROW_RULE
+        )
+        op.execute(_SAVE_DEFAULT_CHOICES)
+        op.execute(
+            "UPDATE integration SET installation_policy = 'AVAILABLE' "
+            "WHERE installation_policy = 'DEFAULT'"
+        )
+        op.execute(
+            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
+            "WHERE installation_policy = 'DEFAULT'"
         )
 
     with_bounded_lock_wait(

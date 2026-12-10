@@ -18,6 +18,7 @@ from onyx.db.integration_access import (
 from onyx.db.models import User
 from onyx.db.plugin import get_versions_needs, list_organization_plugin_versions
 from onyx.integrations.connection_models import ConnectionState
+from onyx.integrations.mcp_apps import MCP_APPS
 from onyx.integrations.models import (
     NeedCounts,
     PluginNeedState,
@@ -120,6 +121,15 @@ def need_views(
     return views
 
 
+# The app of the catalog that serves each product server URL.
+_APP_KEY_BY_SERVER: dict[str, str] = {
+    key: app.key
+    for app in MCP_APPS.values()
+    for product in app.products
+    if (key := mcp_server_match_key(product.url)) is not None
+}
+
+
 def integrations_for_needs(user: User, db_session: Session) -> list[MemberIntegration]:
     """The member integrations, with the server URL of each no-access MCP
     integration for matching only. Never return these rows to the user."""
@@ -129,7 +139,7 @@ def integrations_for_needs(user: User, db_session: Session) -> list[MemberIntegr
             integration.id
             for integration in integrations
             if integration.kind is IntegrationKind.MCP
-            and integration.server_url is None
+            and not integration.mcp_server_urls
         ],
         db_session,
     )
@@ -189,10 +199,16 @@ def requested_servers(user: User, db_session: Session) -> list[RequestedServer]:
             key = mcp_server_match_key(view.url)
             if key is None:
                 continue
+            # An app of the catalog is one request for all of its servers.
+            app_key = _APP_KEY_BY_SERVER.get(key)
             server = servers.setdefault(
-                key,
+                f"app:{app_key}" if app_key is not None else key,
                 RequestedServer(
-                    name=view.name, url=view.url, transport=view.transport, plugins=[]
+                    name=MCP_APPS[app_key].name if app_key is not None else view.name,
+                    url=view.url,
+                    transport=view.transport,
+                    mcp_app=app_key,
+                    plugins=[],
                 ),
             )
             if all(existing.id != plugin.plugin_id for existing in server.plugins):

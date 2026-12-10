@@ -1,13 +1,15 @@
 """The MCP server link moves from integration.mcp_server_id to
 mcp_server.integration_id, each MCP action records its server, and an
 integration whose server was shared with a group can be deleted. A
-downgrade drops an app that has no server."""
+downgrade drops an app that has no server. An integration has no Default
+setting: the upgrade keeps it on for each user who had it on."""
 
 from collections.abc import Generator
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy import Connection, Engine, bindparam, create_engine, text
+from sqlalchemy.orm import Session
 
 from onyx.configs.app_configs import (
     POSTGRES_DB,
@@ -17,9 +19,10 @@ from onyx.configs.app_configs import (
     POSTGRES_USER,
 )
 from onyx.db.engine.sql_engine import SYNC_DB_API, build_connection_string
+from onyx.db.integration_access import load_user_integration_states
 from tests.integration.common_utils.reset import downgrade_postgres, upgrade_postgres
 
-BEFORE = "a3c5e7f9b1d2"
+BEFORE = "6472d205795d"
 
 
 @pytest.fixture
@@ -173,3 +176,131 @@ def test_a_downgrade_drops_an_app_with_no_server(engine: Engine) -> None:
             ).scalar_one()
             == 0
         )
+
+
+def _insert_user(conn: Connection, tag: str) -> UUID:
+    user_id = uuid4()
+    conn.execute(
+        text(
+            'INSERT INTO "user" (id, email, hashed_password, is_active, '
+            "is_superuser, is_verified) VALUES (:id, :email, '', true, false, true)"
+        ),
+        {
+            "id": user_id,
+            "email": f"default-setting-{tag}-{uuid4().hex[:8]}@example.com",
+        },
+    )
+    return user_id
+
+
+def _insert_integration(conn: Connection, name: str, policy: str) -> int:
+    return conn.execute(
+        text(
+            "INSERT INTO integration (kind, name, installation_policy, auth_mode, "
+            "mcp_server_id) VALUES ('mcp', :name, :policy, 'none', :server_id) "
+            "RETURNING id"
+        ),
+        {"name": name, "policy": policy, "server_id": _insert_server(conn, name)},
+    ).scalar_one()
+
+
+def test_upgrade_keeps_default_integrations_on_for_their_users(engine: Engine) -> None:
+    suffix = uuid4().hex[:8]
+    with engine.begin() as conn:
+        kept, turned_off, grouped, outside = (
+            _insert_user(conn, tag) for tag in ("kept", "off", "grouped", "outside")
+        )
+        company = _insert_integration(conn, f"company-{suffix}", "DEFAULT")
+        for_group = _insert_integration(conn, f"group-{suffix}", "NOT_AVAILABLE")
+        group_id = conn.execute(
+            text(
+                "INSERT INTO user_group (name, is_up_to_date, "
+                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+            ),
+            {"name": f"default-group-{suffix}"},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO user__user_group (user_group_id, user_id, is_curator) "
+                "VALUES (:group_id, :user_id, false)"
+            ),
+            {"group_id": group_id, "user_id": grouped},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration__user_group (integration_id, user_group_id, "
+                "installation_policy) VALUES (:id, :group_id, 'DEFAULT')"
+            ),
+            {"id": for_group, "group_id": group_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO user_integration_preference (user_id, integration_id, "
+                "enabled) VALUES (:user_id, :id, false)"
+            ),
+            {"user_id": turned_off, "id": company},
+        )
+
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+
+    try:
+        with engine.begin() as conn:
+            later = _insert_user(conn, "later")
+        with engine.connect() as conn:
+            choices = {
+                (row.user_id, row.integration_id): row.enabled
+                for row in conn.execute(
+                    text(
+                        "SELECT user_id, integration_id, enabled "
+                        "FROM user_integration_preference "
+                        "WHERE integration_id IN (:company, :for_group)"
+                    ),
+                    {"company": company, "for_group": for_group},
+                )
+            }
+            assert choices[(kept, company)] is True
+            assert choices[(turned_off, company)] is False
+            assert choices[(grouped, company)] is True
+            assert choices[(grouped, for_group)] is True
+            assert (outside, for_group) not in choices
+            assert (later, company) not in choices
+            assert conn.execute(
+                text(
+                    "SELECT installation_policy FROM integration "
+                    "WHERE id IN (:company, :for_group) ORDER BY id"
+                ),
+                {"company": company, "for_group": for_group},
+            ).scalars().all() == ["AVAILABLE", "NOT_AVAILABLE"]
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT installation_policy FROM integration__user_group "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": for_group},
+                ).scalar_one()
+                == "AVAILABLE"
+            )
+        with Session(engine) as session:
+            (state,) = load_user_integration_states([later], session, [company])
+        # A user added later connects the integration first.
+        assert state.turned_on is False
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM integration WHERE id IN (:company, :for_group)"),
+                {"company": company, "for_group": for_group},
+            )
+            conn.execute(
+                text("DELETE FROM user__user_group WHERE user_group_id = :id"),
+                {"id": group_id},
+            )
+            conn.execute(
+                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+            )
+            conn.execute(
+                text('DELETE FROM "user" WHERE id IN :ids').bindparams(
+                    bindparam("ids", expanding=True)
+                ),
+                {"ids": [kept, turned_off, grouped, outside, later]},
+            )

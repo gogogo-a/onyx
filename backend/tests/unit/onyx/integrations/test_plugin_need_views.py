@@ -71,7 +71,6 @@ def _integration(
         credential_values={},
         external_app_id=None,
         service_urls=[],
-        mcp_server_id=None,
         server_url=server_url,
         extra_server_urls=extra_server_urls or [],
         mcp_server_urls=(

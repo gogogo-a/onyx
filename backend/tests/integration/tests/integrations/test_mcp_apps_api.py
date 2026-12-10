@@ -110,7 +110,7 @@ def _google(vendor: str, **enabled: bool) -> dict[str, Any]:
         },
         "config": {
             "shape": "mcp_server",
-            "preset": GOOGLE,
+            "mcp_app": GOOGLE,
             "products": [
                 {
                     "key": "gmail",
@@ -142,6 +142,11 @@ def test_members_and_admins_read_the_catalog(
     member.raise_for_status()
     assert _app(member.json(), "linear")["can_add"] is True
     assert _app(member.json(), GOOGLE)["can_add"] is False
+    linear = _app(member.json(), "linear")
+    assert (linear["access"], linear["can_set_up"]) == (
+        {"state": "not_connected", "reason": "never_connected"},
+        False,
+    )
 
     admin = _call(admin_user, "GET", "/admin/integrations/mcp-apps")
     admin.raise_for_status()
@@ -169,7 +174,7 @@ def test_a_member_adds_an_app_once(basic_user: DATestUser, created: list[int]) -
     )
 
 
-def test_a_preset_with_a_server_url_is_refused(admin_user: DATestUser) -> None:
+def test_an_mcp_app_with_a_server_url_is_refused(admin_user: DATestUser) -> None:
     body = _google("https://mcp.example.com")
     body["config"]["server_url"] = "https://mcp.example.com/mcp"
     assert _call(admin_user, "POST", "/admin/integrations", body).status_code in (
@@ -207,7 +212,7 @@ def test_an_admin_turns_products_on_and_off(
         {
             "config": {
                 "shape": "mcp_server",
-                "preset": GOOGLE,
+                "mcp_app": GOOGLE,
                 "products": [
                     {"key": "gmail", "url": f"{vendor}/mail/mcp"},
                     {"key": "drive", "url": f"{vendor}/files/mcp"},
@@ -231,7 +236,7 @@ def test_an_admin_turns_products_on_and_off(
         {
             "config": {
                 "shape": "mcp_server",
-                "preset": GOOGLE,
+                "mcp_app": GOOGLE,
                 "products": [{"key": "gmail", "enabled": False}],
             }
         },

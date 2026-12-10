@@ -13,8 +13,8 @@ The rule, once:
   in no group gets the company setting. The owner and a share (user or group)
   get at least AVAILABLE. ``onyx.db.plugin_access`` holds this rule for
   plugins and integrations.
-- Turned on: REQUIRED is on. DEFAULT is on unless the user turned it off.
-  AVAILABLE is on only when the user turned it on. With no access, the
+- Turned on: REQUIRED is on. AVAILABLE is on only when the user turned it
+  on. An integration has no DEFAULT setting. With no access, the
   integration is off; the saved choice stays.
 - On: turned on, and an admin did not turn the integration off
   (integration.enabled). An integration that an admin turned off keeps its

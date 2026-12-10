@@ -41,8 +41,9 @@ from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.connection_models import read_connection_secret
 from onyx.server.features.integrations import admin_api
 from onyx.server.features.integrations.models import (
+    IntegrationAvailability,
+    IntegrationAvailabilityUpdate,
     IntegrationGroupSettingChange,
-    IntegrationGroupSettingsUpdate,
 )
 from onyx.server.features.mcp import api as mcp_api
 from onyx.server.features.mcp.models import (
@@ -513,15 +514,16 @@ def test_a_private_server_lists_each_group_with_access(
     try:
         server_id = _upsert(db_session, admin, created)
         integration = _integration(db_session, server_id)
-        admin_api.set_integration_group_settings(
+        admin_api.set_integration_availability(
             integration.id,
-            IntegrationGroupSettingsUpdate(
+            IntegrationAvailabilityUpdate(
+                state=IntegrationAvailability.AVAILABLE,
                 group_settings=[
                     IntegrationGroupSettingChange(
                         group_id=group.id,
                         installation_policy=PluginInstallationPolicy.AVAILABLE,
                     )
-                ]
+                ],
             ),
             admin,
             db_session,

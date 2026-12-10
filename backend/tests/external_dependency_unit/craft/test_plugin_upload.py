@@ -50,6 +50,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.file_store.file_store import get_default_file_store
 from onyx.integrations import plugin_needs
+from onyx.integrations.mcp_apps import MCP_APPS
 from onyx.integrations.models import PluginNeedState
 from onyx.integrations.service import list_member_integrations
 from onyx.llm.model_capabilities import ToolFamily
@@ -1543,3 +1544,41 @@ def test_requested_servers_list_organization_plugins_missing_servers(
     }
 
     assert requested == {f"{missing}?client=claude-code-plugin": ["requests-kit"]}
+
+
+def test_requested_servers_give_one_request_for_each_catalog_app(
+    db_session: Session,
+    tenant_context: None,  # noqa: ARG001
+    users: tuple[User, User, User],
+    created_user_ids: list[UUID],
+) -> None:
+    """Two servers of one catalog app are one request, which names the app so
+    that the admin sets up the app."""
+    author, _, _ = users
+    admin = make_user(db_session, is_admin=True)
+    db_session.commit()
+    created_user_ids.append(admin.id)
+    google = MCP_APPS["google_workspace"]
+    docs, sheets = (google.product(key) for key in ("docs", "sheets"))
+    assert docs is not None and sheets is not None
+    plugin_id = _save(
+        author,
+        _plugin_zip(
+            "workspace-kit",
+            ["one"],
+            servers={"docs": _http(docs.url), "sheets": _http(sheets.url)},
+        ),
+        db_session,
+    ).plugin.id
+    plugin = db_session.get(Plugin, plugin_id)
+    assert plugin is not None
+    publish_skill__no_commit(plugin, None, admin, db_session)
+    db_session.commit()
+
+    requested = [
+        (server.mcp_app, server.name, [p.name for p in server.plugins])
+        for server in plugin_needs.requested_servers(admin, db_session)
+        if any(p.id == plugin_id for p in server.plugins)
+    ]
+
+    assert requested == [("google_workspace", google.name, ["workspace-kit"])]

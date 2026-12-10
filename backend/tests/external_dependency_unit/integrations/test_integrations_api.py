@@ -86,9 +86,9 @@ from onyx.server.features.integrations.models import (
     CredentialField,
     GraphQLConfigInput,
     IntegrationActionsUpdate,
+    IntegrationAvailability,
+    IntegrationAvailabilityUpdate,
     IntegrationCreate,
-    IntegrationGroupSettingsUpdate,
-    IntegrationInstallationPolicy,
     IntegrationShape,
     IntegrationStateReason,
     IntegrationUpdate,
@@ -1145,32 +1145,25 @@ def test_install_setting_is_locked_until_setup_is_finished(
     detail = admin_api.create_integration(_openapi_create(), admin, db_session)
     created.add(detail.id)
     assert detail.state is AdminIntegrationState.NEEDS_SETUP
-    required = IntegrationInstallationPolicy(
-        installation_policy=PluginInstallationPolicy.REQUIRED
-    )
+    required = IntegrationAvailabilityUpdate(state=IntegrationAvailability.REQUIRED)
 
     with pytest.raises(OnyxError) as error:
-        admin_api.set_integration_installation_policy(
-            detail.id, required, admin, db_session
-        )
+        admin_api.set_integration_availability(detail.id, required, admin, db_session)
     assert error.value.error_code is OnyxErrorCode.INVALID_INPUT
-    with pytest.raises(OnyxError) as group_error:
-        admin_api.set_integration_group_settings(
-            detail.id,
-            IntegrationGroupSettingsUpdate(group_settings=[]),
-            admin,
-            db_session,
-        )
-    assert group_error.value.error_code is OnyxErrorCode.INVALID_INPUT
+    # Off needs no setup.
+    admin_api.set_integration_availability(
+        detail.id,
+        IntegrationAvailabilityUpdate(state=IntegrationAvailability.OFF),
+        admin,
+        db_session,
+    )
 
     admin_api.save_organization_connection(
         detail.id, ConnectionFieldsRequest(fields={"api_key": "k"}), admin, db_session
     )
     view = admin_api.get_integration_admin(detail.id, admin, db_session)
-    assert view.installation_policy is PluginInstallationPolicy.AVAILABLE
-    admin_api.set_integration_installation_policy(
-        detail.id, required, admin, db_session
-    )
+    assert view.installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
+    admin_api.set_integration_availability(detail.id, required, admin, db_session)
     assert (
         admin_api.get_integration_admin(
             detail.id, admin, db_session
@@ -1894,14 +1887,9 @@ def test_member_list_carries_the_craft_fields(
     assert custom_view.service_urls == ["https://api.custom.example.com"]
     assert set(custom_view.credential_values) == {"token"}
     assert custom_view.credential_values["token"] != "secret-value"
-    assert (custom_view.mcp_server_id, custom_view.server_url) == (None, None)
-    server = list_mcp_servers(mcp.id, db_session)[0]
-    assert server is not None
+    assert custom_view.server_url is None
+    assert listed[mcp.id].server_url == "https://mcp.example.com/mcp"
     mcp_view = listed[mcp.id]
-    assert (mcp_view.mcp_server_id, mcp_view.server_url) == (
-        server.id,
-        "https://mcp.example.com/mcp",
-    )
     assert mcp_view.external_app_id is None
 
 
@@ -2250,7 +2238,7 @@ def test_turning_default_chat_off_makes_the_plugin_available(
     created.add(integration.id)
 
     for enabled, policy in (
-        (True, PluginInstallationPolicy.DEFAULT),
+        (True, PluginInstallationPolicy.REQUIRED),
         (False, PluginInstallationPolicy.AVAILABLE),
     ):
         updated = tool_api.update_custom_tool(
@@ -3132,13 +3120,14 @@ def test_a_member_can_clear_always_allow_after_the_admin_turns_it_off(
 def test_a_request_cannot_repeat_a_group_or_an_agent_integration() -> None:
     from onyx.server.features.integrations.models import (
         IntegrationGroupSettingChange,
-        IntegrationGroupSettingsUpdate,
     )
     from onyx.server.features.persona.models import PersonaUpsertRequest
 
     change = IntegrationGroupSettingChange(group_id=1, installation_policy=None)
     with pytest.raises(ValidationError):
-        IntegrationGroupSettingsUpdate(group_settings=[change, change])
+        IntegrationAvailabilityUpdate(
+            state=IntegrationAvailability.AVAILABLE, group_settings=[change, change]
+        )
 
     def agent(links: list[PersonaIntegrationLink] | None) -> PersonaUpsertRequest:
         return PersonaUpsertRequest(
