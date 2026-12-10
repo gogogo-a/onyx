@@ -130,6 +130,8 @@ class MemberIntegration(BaseModel):
     # The key of the catalog entry that the integration was set up from. None
     # for an integration that is not from the Onyx catalog.
     catalog_key: str | None
+    # The user added this integration.
+    created_by_you: bool = False
     # For matching plugin servers on the server only; members never see it.
     extra_server_urls: list[str] = Field(default=[], exclude=True)
     mcp_server_urls: list[str] = Field(default=[], exclude=True)

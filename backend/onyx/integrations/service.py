@@ -2823,6 +2823,7 @@ def _member_views(
                     else None
                 ),
                 catalog_key=integration.catalog_key,
+                created_by_you=integration.owner_user_id == user.id,
                 extra_server_urls=list(integration.extra_server_urls),
                 mcp_server_urls=[
                     server.server_url for server in servers if server.enabled
