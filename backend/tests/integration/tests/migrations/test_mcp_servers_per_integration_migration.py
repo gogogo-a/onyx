@@ -2,7 +2,9 @@
 mcp_server.integration_id, each MCP action records its server, and an
 integration whose server was shared with a group can be deleted. A
 downgrade drops an app that has no server. An integration has no Default
-setting: the upgrade keeps it on for each user who had it on."""
+setting: the upgrade keeps it on for each user who had it on. Shares become
+grants and group settings, and a private integration is given to its owner,
+so nobody loses access."""
 
 from collections.abc import Generator
 from uuid import UUID, uuid4
@@ -382,4 +384,108 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
             )
             conn.execute(
                 text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+            )
+
+
+def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> None:
+    suffix = uuid4().hex[:8]
+    with engine.begin() as conn:
+        owner, shared = (_insert_user(conn, tag) for tag in ("owner", "shared"))
+        private = _insert_integration(conn, f"private-{suffix}", "NOT_AVAILABLE")
+        with_shares = _insert_integration(conn, f"shares-{suffix}", "NOT_AVAILABLE")
+        available = _insert_integration(conn, f"available-{suffix}", "AVAILABLE")
+        required = _insert_integration(conn, f"required-{suffix}", "REQUIRED")
+        conn.execute(
+            text(
+                "UPDATE integration SET owner_user_id = :owner WHERE id IN "
+                "(:private, :with_shares, :available, :required)"
+            ),
+            {
+                "owner": owner,
+                "private": private,
+                "with_shares": with_shares,
+                "available": available,
+                "required": required,
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration__user (integration_id, user_id) "
+                "VALUES (:id, :user_id)"
+            ),
+            {"id": with_shares, "user_id": shared},
+        )
+        group_id = conn.execute(
+            text(
+                "INSERT INTO user_group (name, is_up_to_date, "
+                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+            ),
+            {"name": f"shares-group-{suffix}"},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO integration__user_group (integration_id, user_group_id, "
+                "permission) VALUES (:id, :group_id, 'VIEWER')"
+            ),
+            {"id": with_shares, "group_id": group_id},
+        )
+
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+
+    ids = [private, with_shares, available, required]
+    try:
+        with engine.connect() as conn:
+            grants = {
+                (row.integration_id, row.user_id)
+                for row in conn.execute(
+                    text(
+                        "SELECT integration_id, user_id FROM integration__user "
+                        "WHERE integration_id IN :ids"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"ids": ids},
+                )
+            }
+            assert grants == {
+                (private, owner),
+                (with_shares, owner),
+                (with_shares, shared),
+            }
+            assert conn.execute(
+                text(
+                    "SELECT user_group_id, installation_policy "
+                    "FROM integration__user_group WHERE integration_id = :id"
+                ),
+                {"id": with_shares},
+            ).one() == (group_id, "AVAILABLE")
+            assert {
+                row[0]: row[1]
+                for row in conn.execute(
+                    text(
+                        "SELECT id, installation_policy FROM integration "
+                        "WHERE id IN :ids"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"ids": ids},
+                )
+            } == {
+                private: "NOT_AVAILABLE",
+                with_shares: "NOT_AVAILABLE",
+                available: "AVAILABLE",
+                required: "REQUIRED",
+            }
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM integration WHERE id IN :ids").bindparams(
+                    bindparam("ids", expanding=True)
+                ),
+                {"ids": ids},
+            )
+            conn.execute(
+                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+            )
+            conn.execute(
+                text('DELETE FROM "user" WHERE id IN :ids').bindparams(
+                    bindparam("ids", expanding=True)
+                ),
+                {"ids": [owner, shared]},
             )

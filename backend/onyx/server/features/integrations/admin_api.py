@@ -93,8 +93,8 @@ def list_mcp_apps_admin(
     user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
     db_session: Session = Depends(get_session),
 ) -> list[McpAppView]:
-    """The catalog of MCP apps. An admin adds one with ``can_add`` through
-    POST /admin/integrations."""
+    """The catalog of MCP apps. A manager sets up one with ``can_set_up``
+    through POST /admin/integrations."""
     return mcp_app_views(user, db_session, for_admin=True)
 
 
@@ -175,13 +175,17 @@ def delete_integration(
 def set_integration_availability(
     integration_id: int,
     request: IntegrationAvailabilityUpdate,
-    user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
+    user: User = Depends(_manager),
     db_session: Session = Depends(get_session),
 ) -> AdminIntegrationDetail:
     integration = get_manageable_integration(
         user, integration_id, db_session, lock=True
     )
-    if request.state is not IntegrationAvailability.OFF or request.group_settings:
+    if (
+        request.state is not IntegrationAvailability.OFF
+        or request.group_settings
+        or request.user_ids
+    ):
         _refuse_while_needs_setup(integration, db_session)
     set_availability__no_commit(user, integration, request, db_session)
     db_session.commit()

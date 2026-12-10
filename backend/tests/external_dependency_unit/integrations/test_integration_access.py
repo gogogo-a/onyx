@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from onyx.auth.users import get_anonymous_user
-from onyx.db.enums import PluginInstallationPolicy, SkillSharePermission
+from onyx.db.enums import PluginInstallationPolicy
 from onyx.db.integration_access import (
     UserIntegrationState,
     accessible_integration_ids,
@@ -71,7 +71,7 @@ def _integration(
     return integration
 
 
-def _share_with_user(db_session: Session, integration: Integration, user: User) -> None:
+def _grant(db_session: Session, integration: Integration, user: User) -> None:
     db_session.add(Integration__User(integration_id=integration.id, user_id=user.id))
     db_session.commit()
 
@@ -81,14 +81,12 @@ def _group_row(
     integration: Integration,
     group: UserGroup,
     *,
-    shared: bool = False,
-    policy: PluginInstallationPolicy | None = None,
+    policy: PluginInstallationPolicy,
 ) -> None:
     db_session.add(
         Integration__UserGroup(
             integration_id=integration.id,
             user_group_id=group.id,
-            permission=SkillSharePermission.VIEWER if shared else None,
             installation_policy=policy,
         )
     )
@@ -128,32 +126,32 @@ def _has_access(db_session: Session, integration: Integration, user: User) -> bo
     return in_states
 
 
-def test_private_integration_is_for_its_owner_and_its_shares(
+def test_an_off_integration_is_for_its_users_and_groups_only(
     db_session: Session, groups: list[UserGroup]
 ) -> None:
-    owner = create_test_user(db_session, "access_owner")
-    shared = create_test_user(db_session, "access_shared")
+    creator = create_test_user(db_session, "access_creator")
+    granted = create_test_user(db_session, "access_granted")
     member = create_test_user(db_session, "access_member")
     other = create_test_user(db_session, "access_other")
     add_user_to_group(db_session, member, groups[0])
-    integration = _integration(db_session, owner=owner)
-    _share_with_user(db_session, integration, shared)
-    _group_row(db_session, integration, groups[0], shared=True)
+    integration = _integration(db_session, owner=creator)
+    _grant(db_session, integration, granted)
+    _group_row(db_session, integration, groups[0], policy=AVAILABLE)
 
+    # The creator gets no access from being the creator.
+    assert not _has_access(db_session, integration, creator)
     assert not _has_access(db_session, integration, other)
-    for user, is_owner in ((owner, True), (shared, False), (member, False)):
+    for user in (granted, member):
         assert _has_access(db_session, integration, user)
         state = _state(db_session, integration, user.id)
         assert state is not None
-        # The owner and a share get at least Available, which is off until
-        # the user turns it on.
+        # Available, which is off until the user turns it on.
         assert state.installation_policy == AVAILABLE
-        assert state.is_owner is is_owner
         assert not state.for_everyone
         assert (state.choice, state.turned_on) == (None, False)
 
 
-def test_group_row_with_no_permission_gives_only_its_setting(
+def test_a_group_setting_gives_only_its_setting(
     db_session: Session, groups: list[UserGroup]
 ) -> None:
     member = create_test_user(db_session, "access_setting_member")
@@ -207,16 +205,16 @@ def test_group_with_no_setting_gives_the_company_setting(
     assert state is not None and state.installation_policy == REQUIRED
 
 
-def test_share_gives_at_least_available(
+def test_a_grant_gives_at_least_available(
     db_session: Session, groups: list[UserGroup]
 ) -> None:
     shared = create_test_user(db_session, "access_floor")
     add_user_to_group(db_session, shared, groups[0])
     hidden = _integration(db_session, policy=AVAILABLE)
     _group_row(db_session, hidden, groups[0], policy=NOT_AVAILABLE)
-    _share_with_user(db_session, hidden, shared)
+    _grant(db_session, hidden, shared)
     required = _integration(db_session, policy=REQUIRED)
-    _share_with_user(db_session, required, shared)
+    _grant(db_session, required, shared)
 
     state = _state(db_session, hidden, shared.id)
     assert state is not None and state.installation_policy == AVAILABLE
@@ -286,7 +284,6 @@ def test_states_of_many_users_in_one_read(db_session: Session) -> None:
     )
 
     assert {(state.user_id, state.integration_id) for state in states} == {
-        (owner.id, private.id),
         (owner.id, for_all.id),
         (other.id, for_all.id),
     }
@@ -294,14 +291,13 @@ def test_states_of_many_users_in_one_read(db_session: Session) -> None:
     assert load_user_integration_states([owner.id], db_session, []) == []
 
 
-def test_user_delete_leaves_the_integration_with_no_owner(db_session: Session) -> None:
-    """A user delete does not stop for a private integration that the user
-    owns, as it does for a private skill. The integration stays private, with
-    no owner and with its shares. The choice of the user goes."""
+def test_a_creator_delete_leaves_the_integration_working(db_session: Session) -> None:
+    """The integration stays, with no creator and with the users it was given
+    to. The choice of the deleted user goes."""
     owner = create_test_user(db_session, "access_deleted_owner")
     shared = create_test_user(db_session, "access_deleted_shared")
     integration = _integration(db_session, owner=owner)
-    _share_with_user(db_session, integration, shared)
+    _grant(db_session, integration, shared)
     _choose(db_session, integration, owner, True)
     owner_id = owner.id
 

@@ -44,7 +44,6 @@ from onyx.integrations.kinds.models import ChatToolContext
 from onyx.integrations.mcp_apps import load_mcp_server_config
 from onyx.integrations.oauth import complete_integration_oauth, start_integration_oauth
 from onyx.integrations.service import (
-    add_member_mcp_app__no_commit,
     admin_detail,
     create_integration__no_commit,
     list_admin_integrations,
@@ -163,7 +162,6 @@ def _create(
     integration = create_integration__no_commit(
         admin,
         IntegrationCreate(
-            for_organization=policy is not None,
             state=policy,
             name="Google Workspace",
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
@@ -306,8 +304,7 @@ def test_catalog_marks_what_onyx_client_cannot_serve(
         "chat",
     ]
     assert all(p.allowed for p in own.products) and not own.onyx_client_available
-    # An admin sets the app up for the organization; no one adds it alone.
-    assert not own.can_add and own.redirect_uri.endswith("/mcp/oauth/callback")
+    assert own.redirect_uri.endswith("/mcp/oauth/callback")
 
     monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
     monkeypatch.setitem(mcp_apps._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET))
@@ -352,14 +349,15 @@ def test_create_from_a_preset_adds_one_server_for_each_product(
 def test_each_catalog_product_prefixes_its_action_keys(
     db_session: Session, make_test_user: MakeTestUser
 ) -> None:
-    member = make_test_user("mcp-app-single")
-    integration = add_member_mcp_app__no_commit(member, "linear", db_session)
-    db_session.commit()
-
-    (server,) = list_mcp_servers(integration.id, db_session)
-    assert server.product_key == "linear"
-    (endpoint,) = load_mcp_server_config(integration, db_session).endpoints
-    assert endpoint.action_key("list_issues") == "linear__list_issues"
+    admin = make_test_user("mcp-app-single", is_admin=True)
+    integration = _add_app(db_session, admin, "linear")
+    try:
+        (server,) = list_mcp_servers(integration.id, db_session)
+        assert server.product_key == "linear"
+        (endpoint,) = load_mcp_server_config(integration, db_session).endpoints
+        assert endpoint.action_key("list_issues") == "linear__list_issues"
+    finally:
+        delete_integrations(db_session, [integration.id])
 
 
 def test_a_preset_and_a_server_url_together_are_refused() -> None:
@@ -708,33 +706,45 @@ def test_onyx_client_never_goes_to_another_authorization_server(
     assert len(_status(vendor)["authorize_requests"]) == requests_before
 
 
-def test_a_member_adds_an_app_that_needs_no_admin_setup(
-    db_session: Session, make_test_user: MakeTestUser
-) -> None:
-    member = make_test_user("mcp-app-member")
-    (linear,) = [
-        v
-        for v in mcp_app_views(member, db_session, for_admin=False)
-        if v.key == "linear"
-    ]
-    assert linear.can_add and linear.integration_id is None
-
-    integration = add_member_mcp_app__no_commit(member, "linear", db_session)
+def _add_app(
+    db_session: Session,
+    user: User,
+    key: str,
+    state: IntegrationAvailability | None = None,
+) -> Integration:
+    integration = create_integration__no_commit(
+        user,
+        IntegrationCreate(
+            state=state,
+            name=f"probe-{uuid4().hex[:6]}",
+            auth_mode=IntegrationAuthMode.INDIVIDUAL,
+            auth_method=IntegrationAuthMethod.OAUTH2,
+            config=McpServerConfigInput(mcp_app=key),
+        ),
+        db_session,
+    )
     db_session.commit()
+    return integration
 
-    view = member_view(member, integration, db_session)
-    assert view.access.state is MemberIntegrationState.NOT_CONNECTED
-    assert view.access.reason is IntegrationStateReason.NEVER_CONNECTED
-    (linear,) = [
-        v
-        for v in mcp_app_views(member, db_session, for_admin=False)
-        if v.key == "linear"
+
+def _probe_app(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A catalog app that no other test adds."""
+    key = f"probe_{uuid4().hex[:8]}"
+    monkeypatch.setitem(
+        mcp_apps.MCP_APPS,
+        key,
+        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
+    )
+    return key
+
+
+def _app_view(
+    db_session: Session, user: User, key: str, *, for_admin: bool = False
+) -> McpAppView:
+    (found,) = [
+        v for v in mcp_app_views(user, db_session, for_admin=for_admin) if v.key == key
     ]
-    assert (linear.can_add, linear.integration_id) == (False, integration.id)
-    with pytest.raises(OnyxError):
-        add_member_mcp_app__no_commit(member, "linear", db_session)
-    with pytest.raises(OnyxError):
-        add_member_mcp_app__no_commit(member, GOOGLE, db_session)
+    return found
 
 
 def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
@@ -744,47 +754,22 @@ def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     member = make_test_user("mcp-app-catalog-member")
-    key = f"probe_{uuid4().hex[:8]}"
-    monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
-        key,
-        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
-    )
+    key = _probe_app(monkeypatch)
 
-    def view(user: User, *, for_admin: bool = False) -> McpAppView:
-        (found,) = [
-            v
-            for v in mcp_app_views(user, db_session, for_admin=for_admin)
-            if v.key == key
-        ]
-        return found
-
-    fresh = view(member)
-    assert (fresh.access.state, fresh.access.reason) == (
-        MemberIntegrationState.NOT_CONNECTED,
-        IntegrationStateReason.NEVER_CONNECTED,
+    fresh = _app_view(db_session, member, key)
+    assert (fresh.access.state, fresh.access.reason, fresh.can_set_up) == (
+        MemberIntegrationState.NOT_AVAILABLE,
+        IntegrationStateReason.NOT_SET_UP,
+        False,
     )
-    assert (fresh.can_add, fresh.can_set_up) == (True, False)
-    assert view(admin, for_admin=True).can_set_up
+    assert _app_view(db_session, admin, key, for_admin=True).can_set_up
 
     group = make_group(db_session)
     db_session.commit()
-    organization = create_integration__no_commit(
-        admin,
-        IntegrationCreate(
-            for_organization=True,
-            state=IntegrationAvailability.OFF,
-            name="Probe",
-            auth_mode=IntegrationAuthMode.INDIVIDUAL,
-            auth_method=IntegrationAuthMethod.OAUTH2,
-            config=McpServerConfigInput(mcp_app=key),
-        ),
-        db_session,
-    )
-    db_session.commit()
+    organization = _add_app(db_session, admin, key, IntegrationAvailability.OFF)
     try:
         # An app that is off is still set up: no second setup.
-        shown = view(admin, for_admin=True)
+        shown = _app_view(db_session, admin, key, for_admin=True)
         assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
 
         set_availability__no_commit(
@@ -802,14 +787,28 @@ def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
         )
         db_session.commit()
         # The admin gave the app to a group that the member is not in.
-        outside = view(member)
-        assert (outside.access.state, outside.access.reason, outside.can_add) == (
+        outside = _app_view(db_session, member, key)
+        assert (outside.access.state, outside.access.reason) == (
             MemberIntegrationState.NOT_AVAILABLE,
             IntegrationStateReason.NO_ACCESS,
-            False,
         )
-        with pytest.raises(OnyxError):
-            add_member_mcp_app__no_commit(member, key, db_session)
+
+        set_availability__no_commit(
+            admin,
+            organization,
+            IntegrationAvailabilityUpdate(
+                state=IntegrationAvailability.OFF, user_ids=[member.id]
+            ),
+            db_session,
+        )
+        db_session.commit()
+        given = _app_view(db_session, member, key)
+        access = member_view(member, organization, db_session).access
+        assert (given.integration_id, given.access.state, given.access.reason) == (
+            organization.id,
+            access.state,
+            access.reason,
+        )
     finally:
         db_session.rollback()
         delete_integrations(db_session, [organization.id])
@@ -817,76 +816,25 @@ def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
         db_session.commit()
 
 
-def test_a_members_own_copy_does_not_block_the_organization_setup(
+def test_an_app_that_a_scoped_manager_added_is_not_set_up_again(
     db_session: Session,
     admin: User,
     make_test_user: MakeTestUser,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    member = make_test_user("mcp-app-own-copy-member")
-    key = f"probe_{uuid4().hex[:8]}"
-    monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
-        key,
-        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
-    )
-
-    def view(user: User, *, for_admin: bool) -> McpAppView:
-        (found,) = [
-            v
-            for v in mcp_app_views(user, db_session, for_admin=for_admin)
-            if v.key == key
-        ]
-        return found
-
-    own = add_member_mcp_app__no_commit(member, key, db_session)
+    scoped = make_test_user("mcp-app-scoped")
+    scoped.is_group_manager = True
     db_session.commit()
-    organization: Integration | None = None
-    try:
-        shown = view(admin, for_admin=True)
-        assert (shown.integration_id, shown.can_set_up) == (None, True)
+    key = _probe_app(monkeypatch)
 
-        organization = create_integration__no_commit(
-            admin,
-            IntegrationCreate(
-                for_organization=True,
-                name="Probe",
-                auth_mode=IntegrationAuthMode.INDIVIDUAL,
-                auth_method=IntegrationAuthMethod.OAUTH2,
-                config=McpServerConfigInput(mcp_app=key),
-            ),
-            db_session,
-        )
-        db_session.commit()
-        shown = view(admin, for_admin=True)
-        assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
-        # The member keeps the personal copy.
-        assert view(member, for_admin=False).integration_id == own.id
+    added = _add_app(db_session, scoped, key)
+    try:
+        shown = _app_view(db_session, admin, key, for_admin=True)
+        assert (shown.integration_id, shown.can_set_up) == (added.id, False)
+        assert _app_view(db_session, scoped, key).integration_id == added.id
     finally:
         db_session.rollback()
-        delete_integrations(
-            db_session,
-            [own.id, *([organization.id] if organization is not None else [])],
-        )
-
-
-def test_a_member_app_state_comes_from_the_members_integration(
-    db_session: Session, make_test_user: MakeTestUser
-) -> None:
-    member = make_test_user("mcp-app-own-member")
-    integration = add_member_mcp_app__no_commit(member, "linear", db_session)
-    db_session.commit()
-    (linear,) = [
-        v
-        for v in mcp_app_views(member, db_session, for_admin=False)
-        if v.key == "linear"
-    ]
-    access = member_view(member, integration, db_session).access
-    assert (linear.access.state, linear.access.reason, linear.can_add) == (
-        access.state,
-        access.reason,
-        False,
-    )
+        delete_integrations(db_session, [added.id])
 
 
 def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
@@ -932,7 +880,7 @@ def test_admin_states_and_the_required_flag(
         oauth_client=None,
         policy=IntegrationAvailability.REQUIRED,
     )
-    private = _create(db_session, admin, None)
+    private = _create(db_session, admin, None, policy=IntegrationAvailability.OFF)
 
     def states() -> dict[
         int, tuple[IntegrationAvailability, IntegrationStateReason | None]

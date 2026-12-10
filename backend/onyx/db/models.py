@@ -6319,9 +6319,11 @@ class UserPluginPreference(Base):
 
 class Integration(Base):
     """A connection from Onyx to one service: an MCP server or an HTTP API. It
-    stands alone and owns its access: the owner, the install setting, the
-    shares (``integration__user``, ``integration__user_group``) and the on/off
-    choice of each user (``user_integration_preference``). A plugin gives no
+    stands alone and owns its access: the install setting of the company and
+    of groups (``integration__user_group``), the admin grants to users
+    (``integration__user``) and the on/off choice of each user
+    (``user_integration_preference``). It is for the organization: an
+    action manager adds it and gives it to people. A plugin gives no
     access to it. The settings of each kind stay on the kind's own table
     (``mcp_server``, ``external_app``, or the OpenAPI ``tool`` row), which this
     row points at, as ``GatedApp`` does.
@@ -6345,17 +6347,18 @@ class Integration(Base):
     )
     name: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The owner always has access. NULL when not known, as for an external
-    # app made before this column, or when the owner was deleted. The person
-    # who signs in is ``IntegrationConnection.user_id``.
+    # The creator, for display and for the integrations that a scoped
+    # manager manages. It gives no access. NULL when not known, or when the
+    # creator was deleted. The person who signs in is
+    # ``IntegrationConnection.user_id``.
     owner_user_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    # The company install setting. NOT_AVAILABLE is private: only the owner
-    # and the shares have access.
+    # The company install setting. NOT_AVAILABLE (Off): only the groups with
+    # their own setting above it and the granted users have access.
     installation_policy: Mapped[PluginInstallationPolicy] = mapped_column(
         Enum(PluginInstallationPolicy, native_enum=False),
         nullable=False,
@@ -6726,6 +6729,9 @@ class IntegrationConnection(Base):
 
 
 class Integration__User(Base):
+    """An admin grant of an integration to one user, who gets it as
+    Available."""
+
     __tablename__ = "integration__user"
 
     integration_id: Mapped[int] = mapped_column(
@@ -6759,15 +6765,10 @@ class Integration__UserGroup(Base):
         ForeignKey("user_group.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    # NULL: the row holds only a group install setting and grants no access.
-    permission: Mapped[SkillSharePermission | None] = mapped_column(
-        Enum(SkillSharePermission, native_enum=False),
-        nullable=True,
-    )
-    # NULL: no group override.
-    installation_policy: Mapped[PluginInstallationPolicy | None] = mapped_column(
+    # The group's own install setting of the integration.
+    installation_policy: Mapped[PluginInstallationPolicy] = mapped_column(
         Enum(PluginInstallationPolicy, native_enum=False),
-        nullable=True,
+        nullable=False,
     )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

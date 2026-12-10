@@ -36,6 +36,15 @@ the column. As with any Not available integration, its owner and its shares
 (of users, and of groups with a permission) keep it. The downgrade adds the
 column back, on for each integration.
 
+Integrations have no shares that members make: an action manager gives an
+integration to the company, to groups or to users. A private integration
+(Not available) gives its owner an explicit grant, and its user shares stay
+as grants, so nobody loses access; the creator gets no access from being the
+creator. A group share becomes an Available group setting, and the share
+column of the group rows goes. The owner grants add one row for each private
+integration with an owner, about one row for each MCP server or custom API
+that a member added.
+
 The choices and the settings change first, before the DDL takes its exclusive
 locks, so the insert holds only row locks while it runs. They stay in the
 schema's migration transaction: a step after its commit would leave a schema
@@ -136,6 +145,12 @@ ON CONFLICT (user_id, integration_id) DO NOTHING
 def upgrade() -> None:
     def move_link() -> None:
         op.execute(
+            "INSERT INTO integration__user (integration_id, user_id) "
+            "SELECT id, owner_user_id FROM integration "
+            "WHERE installation_policy = 'NOT_AVAILABLE' AND enabled "
+            "AND owner_user_id IS NOT NULL ON CONFLICT DO NOTHING"
+        )
+        op.execute(
             "UPDATE integration SET installation_policy = 'NOT_AVAILABLE' "
             "WHERE NOT enabled"
         )
@@ -216,6 +231,17 @@ def upgrade() -> None:
         op.drop_constraint(_KIND_ROW_CHECK, "integration", type_="check")
         op.drop_column("integration", "mcp_server_id")
         op.drop_column("integration", "enabled")
+        op.execute(
+            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
+            "WHERE permission IS NOT NULL AND installation_policy IS NULL"
+        )
+        op.execute(
+            "DELETE FROM integration__user_group WHERE installation_policy IS NULL"
+        )
+        op.drop_column("integration__user_group", "permission")
+        op.alter_column(
+            "integration__user_group", "installation_policy", nullable=False
+        )
         op.create_check_constraint(  # migration-design: allow not-valid - integration holds a few admin-written rows per tenant; the check reads its rows in this transaction
             _KIND_ROW_CHECK, "integration", _KIND_ROW_RULE
         )
@@ -227,6 +253,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     def restore_link() -> None:
+        op.alter_column("integration__user_group", "installation_policy", nullable=True)
+        op.add_column("integration__user_group", sa.Column("permission", sa.String()))
         op.add_column(
             "integration",
             sa.Column(

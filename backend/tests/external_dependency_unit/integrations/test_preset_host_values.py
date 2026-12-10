@@ -174,7 +174,6 @@ def _zendesk(
     keeps the format that the upgrade copied."""
     detail = admin_api.create_integration(
         IntegrationCreate(
-            for_organization=True,
             name=f"zendesk-{uuid4().hex[:8]}",
             auth_mode=auth_mode,
             auth_method=IntegrationAuthMethod.OAUTH2,

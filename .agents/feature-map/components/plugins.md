@@ -61,11 +61,11 @@ Group or user restriction needs EE.
   The install setting select (`sections/integrations/IntegrationInstallSetting.tsx`,
   in the list) is the company setting; a global action
   manager changes it through `PUT /admin/integrations/{id}/availability`.
-  Not available keeps the integration private: its owner and its shares use it.
+  Off (Not available) leaves only the users and groups that it is given to.
   A plugin holds skills only. The detail page header's Share opens
-  `sections/plugins/ShareIntegrationModal.tsx` with `organization`: the people
-  shares of a private integration, and for a global action manager the
-  install setting and Group Access (`SkillGroupAccess`, through
+  `sections/plugins/ShareIntegrationModal.tsx` with `organization`: the users
+  that it is given to (`user_ids`), the install setting and Group Access, as
+  far as `access_scope` allows (`SkillGroupAccess`, through
   the same `PUT /admin/integrations/{id}/availability`). Save stores them in
   one write; Overview shows them as facts. The member list shows an integration with a group setting as No
   access to a user outside those groups, below the usable ones; a private
@@ -211,8 +211,7 @@ Group or user restriction needs EE.
   (`integrations/connections.py:_with_legacy_defaults`), so its status sets
   `uses_organization_connection`, the fact says "Shared account", and the menu
   offers no Disconnect. An installed card's "..." menu has Uninstall; the page's "..." menu
-  (`IntegrationMenu`) holds Disconnect for a Required or admin-turned-off one,
-  and Share and Publish for a private one. Install turns the integration on and, when it
+  (`IntegrationMenu`) holds Disconnect for a Required or admin-turned-off one. Install turns the integration on and, when it
   needs the user's account, signs in through `useIntegrationConnect`
   (`onBeforeConnect`; a failed or cancelled sign-in turns it off again).
   Uninstall turns it off and deletes the user's own connection. The catalog
@@ -238,12 +237,9 @@ Group or user restriction needs EE.
   one an admin made available only to groups the user is not in. Those come
   as `not_available` rows with no configuration, connection or owner
   (`integrations/service.py:_no_access_views`); the member page does not
-  show them. A private integration stays hidden. A user who manages a private
-  integration (`access.can_manage`) gets a "..." menu with Share
-  (`sections/plugins/ShareIntegrationModal.tsx`: specific people, groups in
-  EE, no permission picker, `PUT /integrations/{id}/access`) and Publish to Org
-  (`PUT /admin/integrations/{id}/availability` with `available`, off
-  without global manage:actions). A row opens
+  show them. An integration that is Off and not given to the user stays
+  hidden. Members share nothing; an action manager gives an integration
+  through `PUT /admin/integrations/{id}/availability`. A row opens
   `/app/customize/integrations/[id]` (`sections/customize/CustomizeIntegrationPage.tsx`)
   as a subpage under Integrations > name (`sections/customize/CustomizePanel.tsx`): the name,
   the Required badge and the status line (`IntegrationPanelStatus`), then one
@@ -264,8 +260,8 @@ Group or user restriction needs EE.
   that use it. The admin sets the
   policy only on `/admin/integrations/[id]`. A plugin that holds one skill
   opens that skill's page. When the admin lets users save it, each action that asks offers
-  Allow (saved as Always allow). A member with manage:actions adds a private integration
-  ("For me" only) from the Integrations Add menu.
+  Allow (saved as Always allow). A scoped action manager adds an integration,
+  Off and given to itself, from the Integrations Add menu.
 - **In chat**, the tools popover lists the current agent's connected integrations
   (`sections/plugins/ChatIntegrationsPopover.tsx`). A chat has no switch of its
   own. The default agent uses each integration that is on for the user (Customize). A custom
@@ -366,10 +362,10 @@ the admin Overview tab lists the linked URLs
 `MemberIntegration.extra_server_urls` is `exclude=True`, for server-side matching only), with remove. `lib/plugins/directory.ts:memberPluginEntries` gives each plugin its install state
 (`PUT /plugins/{id}/enabled` through `lib/skills/hooks.ts:usePluginEnablement`); when the response leaves a supported need not
 on, `sections/modals/plugins/PluginTurnOnModal.tsx` lists the needs. Each integration row carries `access`; its
-`installation_policy` is the user's own setting (group settings and shares
-included). `sections/plugins/ShareIntegrationModal.tsx` reads and replaces the
-shares through `/integrations/{id}/access`; it reuses `AddPeoplePicker` with
-no permission menu.
+`installation_policy` is the user's own setting (group settings and user
+grants included). `sections/plugins/ShareIntegrationModal.tsx` writes the users
+and groups through `PUT /admin/integrations/{id}/availability`; it reuses
+`AddPeoplePicker` with no permission menu.
 `sections/plugins/IntegrationConnectModal.tsx` shows the
 status of each integration and its action; the API key form
 (`web/src/sections/plugins/IntegrationCredentialsModal.tsx`) renders `CredentialFieldInputs` from `credential_fields`

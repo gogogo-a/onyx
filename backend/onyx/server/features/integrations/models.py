@@ -114,11 +114,7 @@ class IntegrationAccess(BaseModel):
     user_choice: bool | None
     # On for the user: Required, or the user connected it.
     user_enabled: bool
-    owner_email: str | None
-    is_owner: bool
     can_manage: bool
-    # The company setting is above Not available, so each user has access.
-    shared_with_everyone: bool
 
 
 class IntegrationActionView(BaseModel):
@@ -359,9 +355,20 @@ class AdminIntegration(BaseModel):
     can_delete: bool
 
 
-class IntegrationGroupShare(BaseModel):
-    group_id: int
-    group_name: str
+class IntegrationUserGrantView(BaseModel):
+    user_id: UUID
+    email: str
+
+
+class IntegrationAccessScope(BaseModel):
+    """What the caller may change of who gets an integration, so that a
+    client does not derive it."""
+
+    # The company setting (off, available or required).
+    can_set_company_access: bool
+    # None: each group and each user. Else only the settings of these groups
+    # and the grants of their members.
+    group_ids: list[int] | None
 
 
 class IntegrationGroupSettingView(BaseModel):
@@ -378,11 +385,15 @@ class IntegrationGroupSettingChange(BaseModel):
 
 class IntegrationAvailabilityUpdate(BaseModel):
     """Who gets an integration, in one write: the company setting
-    (``state``), and the groups to change. A group left out keeps its
-    setting."""
+    (``state``), the groups to change (a group left out keeps its setting),
+    and the users that an admin gives it to. A scoped manager changes only
+    what ``IntegrationAccessScope`` allows."""
 
     state: IntegrationAvailability
     group_settings: list[IntegrationGroupSettingChange] = []
+    # The users that get the integration as Available, whatever the company
+    # setting. None keeps the users.
+    user_ids: list[UUID] | None = None
 
     @field_validator("group_settings")
     @classmethod
@@ -402,8 +413,9 @@ class AdminIntegrationDetail(AdminIntegration):
     users_can_save_always_allow: bool
     oauth_client: OAuthClientView | None
     group_settings: list[IntegrationGroupSettingView]
-    # The groups with a share. A shared group cannot be Not available.
-    group_shares: list[IntegrationGroupShare]
+    # The users that an admin gave the integration to, as Available.
+    user_grants: list[IntegrationUserGrantView]
+    access_scope: IntegrationAccessScope
     extra_server_urls: list[str]
 
 
@@ -439,18 +451,12 @@ class McpAppView(BaseModel):
     # On the member list, the integration of the app that the caller can
     # use. On the admin list, the integration of the app of any owner.
     integration_id: int | None
-    # The caller may add the app for themselves alone: it needs no OAuth
-    # client of an admin, and the caller has no integration of it and is not
-    # outside the groups that an admin gave it to.
-    can_add: bool
-    # The caller may set up the app for the organization: the caller manages
-    # integrations for the organization, and no integration of the app
-    # exists.
+    # The caller may set up the app: the caller manages integrations, and no
+    # integration of the app exists.
     can_set_up: bool
     # What the caller gets from the app: the state of the caller's
     # integration of it; not_available (no_access) outside the groups that an
-    # admin gave it to; not_connected (never_connected) when the caller can
-    # add it; else not_available (not_set_up).
+    # admin gave it to; else not_available (not_set_up).
     access: McpAppAccess
     # The redirect URI to register with the vendor's OAuth client.
     redirect_uri: str
@@ -475,9 +481,8 @@ class PresetView(BaseModel):
 
 
 class IntegrationCreate(BaseModel):
-    for_organization: bool = False
-    # The company setting of an organization integration; available when
-    # left out. A personal integration is off: only its owner gets it.
+    # The company setting; available when left out. A scoped manager adds an
+    # integration that is off, given to the manager.
     state: IntegrationAvailability | None = None
     name: str
     description: str | None = None
@@ -549,25 +554,6 @@ class AgentIntegrationOption(BaseModel):
 
 class IntegrationEnableRequest(BaseModel):
     enabled: bool
-
-
-class IntegrationSharesUpdate(BaseModel):
-    """The new set of shares. A share that is not in the lists is removed.
-    A share gives use of the integration only."""
-
-    user_ids: list[UUID]
-    group_ids: list[int]
-
-
-class IntegrationUserShare(BaseModel):
-    user_id: UUID
-    email: str
-
-
-class IntegrationSharesView(BaseModel):
-    integration_id: int
-    user_shares: list[IntegrationUserShare]
-    group_shares: list[IntegrationGroupShare]
 
 
 class IntegrationOAuthStartRequest(BaseModel):

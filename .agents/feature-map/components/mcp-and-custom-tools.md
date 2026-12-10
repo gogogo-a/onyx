@@ -176,17 +176,11 @@ and a sign-in does not start.
 catalog (`service.mcp_app_views`). Each app carries the caller's `access`
 (the state and reason of the caller's integration of the app; not_available
 and no_access outside the groups that an admin gave an integration of it to
-(`group_limited_integration_ids`); not_connected and never_connected when the
-caller can add it; else not_available and not_set_up), `can_add` (the caller
-may add it for themselves alone) and `can_set_up` (a global action manager
-may set it up for the organization: the app has no organization integration).
-An integration is the organization's when it reaches people beyond its owner
-(`organization_integration_ids`) or its owner is a global action manager, as
-an app that an admin turned off. A member's personal copy is not, and it stays
-after an organization setup. The admin list gives the organization's
-integration of the app. A member can add an app with `needs_oauth_client` false for
-themselves (`POST /integrations/mcp-apps/{app_key}`), not when an admin gave it
-to other groups. The member view of an app has no
+(`group_limited_integration_ids`); else not_available and not_set_up) and
+`can_set_up` (the caller manages actions and no integration of the app
+exists, also one that is off). The admin list gives the integration of each
+app. Only an action manager adds an app (`POST /admin/integrations`); members
+add no integration. The member view of an app has no
 `server_url`: its products are its servers. An app signs in in DISCOVERY mode:
 with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
 (`MCP_APP_<VENDOR>_CLIENT_ID` and `_CLIENT_SECRET`). Onyx's own client is never
@@ -365,14 +359,15 @@ that, and fails when `onyx/` or `ee/` names an old sign-in table.
 module docstring states it. `_user_integration_pairs` is the one query that
 applies it; `load_user_integration_states` and `user_can_use_integration` read
 it.
-- A user has access when the user is the owner (`integration.owner_user_id`),
-  has an `integration__user` row, is in a group that has an
-  `integration__user_group` row with a permission, or has an install setting
-  above NOT_AVAILABLE.
-- The company install setting is `integration.installation_policy`.
-  NOT_AVAILABLE means private. A non-default group can give its own setting;
-  the most open setting of the user's groups wins. The owner and a share get
-  at least AVAILABLE.
+- Every integration is for the organization. A user has access when an
+  admin gave it to the user (an `integration__user` grant), or when the
+  install setting for the user is above NOT_AVAILABLE. The creator
+  (`integration.owner_user_id`) gets no access from that; it is kept for
+  display and for the integrations that a scoped manager manages.
+- The company install setting is `integration.installation_policy`. A
+  non-default group can give its own setting (`integration__user_group`);
+  the most open setting of the user's groups wins. A grant gives at least
+  AVAILABLE.
 - The user's on/off choice is a `user_integration_preference` row. REQUIRED is
   always on, and AVAILABLE is on only when the user turned it on. An
   integration has no DEFAULT setting: the integration routes refuse it
@@ -387,11 +382,9 @@ it.
   turns it off and deletes the user's connection of an individual sign-in.
   `PATCH /tool/{id}/preferences` uses the same path. A Required integration
   cannot go off.
-- Off is the company setting NOT_AVAILABLE: only the owner, the shares and
-  the groups whose own setting is not off keep the integration. No other
-  switch turns an integration off.
-- A share gives use only. Each share row is saved as VIEWER
-  (`replace_integration_shares__no_commit`).
+- Off is the company setting NOT_AVAILABLE: only the granted users and the
+  groups whose own setting is not off keep the integration. No other switch
+  turns an integration off. Members share nothing.
 - A plugin gives no access to an integration, and no code names an
   integration by a plugin id. The API, the agent links
   (`persona__integration`), the task links (`scheduled_task__integration`),
@@ -558,17 +551,15 @@ because they are the user's only way to make an agent's Allow stricter again.
   `PUT /integrations/{id}/enabled` writes the user's on/off choice of a
   shared or no sign-in (Required cannot go off; no access gives 404),
   `PUT /admin/integrations/{id}/availability` sets who gets the integration
-  in one write (organization-wide manage-actions): `state` off, available
-  or required is the company setting (off is NOT_AVAILABLE, which makes the
-  integration private), and `group_settings` changes groups with the same
-  values. Only off is allowed while the setup is not done,
-  `GET`/`PUT /integrations/{id}/access` reads and replaces the shares of a
-  private integration (a user for whom `manages_integration` is true; the
-  share rules of plugins apply through `db/plugin.py:check_access_change`),
-  and `GET /integrations/agents/{id}` gives the integration ids that a chat
-  of the agent uses for the user. Share refuses an integration that is not
-  private with 400. Publish to Org has no route of its own: it sends
-  available to the availability route, and the shares stay.
+  in one write: `state` off, available or required is the company setting,
+  `group_settings` changes groups with the same values, and `user_ids`
+  replaces the users it is given to. Only off is allowed while the setup is
+  not done. An organization-wide action manager changes each part; a scoped
+  manager (`integrations/access.py:availability_scope`, sent as
+  `access_scope` on the admin detail) keeps the company setting and changes
+  only the groups that it manages and the grants of their members. And
+  `GET /integrations/agents/{id}` gives the integration ids that a chat of
+  the agent uses for the user.
 - Create (`create_integration__no_commit`) writes, in one transaction, the
   API kind row (the OpenAPI `tool` row, the GraphQL `api_app` row, or the
   preset `external_app`), then the `integration` row with exactly one of
@@ -616,9 +607,9 @@ because they are the user's only way to make an agent's Allow stricter again.
   `query.<field>` (Allow) and `mutation.<field>` (Ask).
   `POST /admin/integrations/graphql-introspect` sends an introspection query
   with no credential through `send_tool_request` and returns the SDL.
-  The creator is the owner. "For the organization"
-  sets the install setting AVAILABLE; else the integration is private and
-  starts on for its owner. A public MCP server (`auth_mode` none) is asked for its
+  The creator is recorded as the owner. An organization-wide action manager
+  sets the company setting (AVAILABLE when left out); a scoped manager's
+  integration starts Off, given to the manager and on for it. A public MCP server (`auth_mode` none) is asked for its
   tools before the first insert (`_discover_new_server`); a failure gives a
   502 and saves nothing. An MCP server with a sign-in starts with no actions.
 - The admin list, the member list, the agent catalog and `GET /tool` read

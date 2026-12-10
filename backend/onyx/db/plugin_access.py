@@ -62,7 +62,6 @@ from onyx.db.enums import (
     SkillSharePermission,
 )
 from onyx.db.models import (
-    Integration__UserGroup,
     Marketplace,
     Plugin,
     Plugin__User,
@@ -470,12 +469,12 @@ class UserPluginState(BaseModel):
 
 
 def group_rows_of_users(
-    group_row: type[Plugin__UserGroup] | type[Integration__UserGroup],
-    resource_id: InstrumentedAttribute[UUID] | InstrumentedAttribute[int],
+    group_row: type[Plugin__UserGroup],
+    resource_id: InstrumentedAttribute[UUID],
     filtered_users: Select[tuple[UUID]],
 ) -> Subquery:
-    """The group rows of a plugin or an integration, for each user and each
-    resource (``resource_id``) that a group of the user has a row for:
+    """The group rows of a plugin, for each user and each plugin
+    (``resource_id``) that a group of the user has a row for:
     whether a row shares it, and the most open setting of the non-default
     groups that give their own.
 

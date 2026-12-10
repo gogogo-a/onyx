@@ -15,7 +15,6 @@ from onyx.db.enums import (
     IntegrationAuthMode,
     IntegrationKind,
     PluginInstallationPolicy,
-    SkillSharePermission,
 )
 from onyx.db.models import (
     ApiApp,
@@ -100,7 +99,6 @@ def _limit_to_group(
         Integration__UserGroup(
             integration_id=integration.id,
             user_group_id=group.id,
-            permission=SkillSharePermission.VIEWER,
             installation_policy=PluginInstallationPolicy.AVAILABLE,
         )
     )

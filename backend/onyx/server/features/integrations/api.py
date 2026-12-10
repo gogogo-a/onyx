@@ -1,7 +1,7 @@
 """Member routes of integrations: the list with status, the user's on/off
 choice, connect and disconnect, the Always allow choices, the agent catalog
-and the integrations of an agent. The share routes are here too; they need
-Manage actions. To publish, set the install setting to Available."""
+and the integrations of an agent. An admin gives an organization integration
+to people through PUT /admin/integrations/{id}/availability."""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -14,10 +14,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.access import (
     agent_integration_ids_for_user,
-    check_private,
-    integration_shares_view,
     set_member_on__no_commit,
-    share_integration__no_commit,
 )
 from onyx.integrations.connections import (
     IntegrationStatus,
@@ -25,9 +22,7 @@ from onyx.integrations.connections import (
 )
 from onyx.integrations.service import (
     action_grants,
-    add_member_mcp_app__no_commit,
     agent_catalog,
-    get_manageable_integration,
     get_member_integration,
     list_member_integrations,
     load_unloaded_mcp_actions,
@@ -43,8 +38,6 @@ from onyx.server.features.integrations.models import (
     AgentIntegrationOption,
     ConnectionFieldsRequest,
     IntegrationEnableRequest,
-    IntegrationSharesUpdate,
-    IntegrationSharesView,
     McpAppView,
     MemberIntegration,
     MemberIntegrationDetail,
@@ -71,23 +64,9 @@ def list_mcp_apps_for_member(
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
 ) -> list[McpAppView]:
-    """The catalog of MCP apps. A member adds one with ``can_add`` through
-    POST /integrations/mcp-apps/{app_key}."""
+    """The catalog of MCP apps, with the member's state of each. An action
+    manager sets an app up through POST /admin/integrations."""
     return mcp_app_views(user, db_session, for_admin=False)
-
-
-@router.post("/mcp-apps/{app_key}")
-def add_mcp_app_for_member(
-    app_key: str,
-    user: User = Depends(_member),
-    db_session: Session = Depends(get_session),
-) -> MemberIntegration:
-    """Add a catalog MCP app for the member alone. The member then signs
-    in with POST /integrations/{id}/oauth/start."""
-    integration = add_member_mcp_app__no_commit(user, app_key, db_session)
-    db_session.commit()
-    load_unloaded_mcp_actions(integration.id, user, db_session)
-    return member_view(user, integration, db_session)
 
 
 @router.get("/agent-catalog")
@@ -156,35 +135,6 @@ def set_integration_enabled(
     set_member_on__no_commit(user.id, integration, request.enabled, db_session)
     db_session.commit()
     return member_view(user, integration, db_session)
-
-
-@router.get("/{integration_id}/access")
-def get_integration_shares(
-    integration_id: int,
-    user: User = Depends(_manager),
-    db_session: Session = Depends(get_session),
-) -> IntegrationSharesView:
-    integration = get_manageable_integration(user, integration_id, db_session)
-    check_private(integration)
-    return integration_shares_view(integration, db_session)
-
-
-@router.put("/{integration_id}/access")
-def set_integration_shares(
-    integration_id: int,
-    request: IntegrationSharesUpdate,
-    user: User = Depends(_manager),
-    db_session: Session = Depends(get_session),
-) -> IntegrationSharesView:
-    integration = get_manageable_integration(
-        user, integration_id, db_session, lock=True
-    )
-    check_private(integration)
-    share_integration__no_commit(
-        user, integration, request.user_ids, request.group_ids, db_session
-    )
-    db_session.commit()
-    return integration_shares_view(integration, db_session)
 
 
 @router.put("/{integration_id}/connection")

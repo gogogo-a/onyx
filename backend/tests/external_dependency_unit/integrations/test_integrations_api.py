@@ -39,7 +39,10 @@ from onyx.db.integration import (
     list_integration_actions,
     list_mcp_servers,
 )
-from onyx.db.integration_access import set_integration_preferences__no_commit
+from onyx.db.integration_access import (
+    set_integration_preferences__no_commit,
+    set_integration_user_grants__no_commit,
+)
 from onyx.db.integration_connection import get_connection, get_oauth_client
 from onyx.db.integration_policy import list_persona_integration_links
 from onyx.db.models import (
@@ -172,10 +175,10 @@ def created(
 
 
 def _openapi_create(
-    *, for_organization: bool = True, name: str | None = None
+    *, state: IntegrationAvailability | None = None, name: str | None = None
 ) -> IntegrationCreate:
     return IntegrationCreate(
-        for_organization=for_organization,
+        state=state,
         name=name or f"weather-{uuid4().hex[:8]}",
         description="Forecasts",
         auth_mode=IntegrationAuthMode.SHARED,
@@ -217,7 +220,6 @@ def test_create_openapi_makes_integration_tool_and_actions_and_no_plugin(
     assert tool is not None and tool.openapi_schema == OPENAPI_SPEC
     assert _plugin_rows(db_session) == plugin_rows
     assert detail.state is IntegrationAvailability.AVAILABLE
-    assert detail.access.shared_with_everyone is True
     actions = {
         action.key: action for action in list_integration_actions(detail.id, db_session)
     }
@@ -225,17 +227,22 @@ def test_create_openapi_makes_integration_tool_and_actions_and_no_plugin(
     assert detail.action_count == 2
 
 
-def test_a_personal_integration_starts_on_for_its_creator(
+def test_a_scoped_managers_integration_starts_off_and_given_to_it(
     db_session: Session, scoped: User, created: Created
 ) -> None:
-    detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), scoped, db_session
-    )
+    detail = admin_api.create_integration(_openapi_create(), scoped, db_session)
     created.add(detail.id)
 
+    assert detail.state is IntegrationAvailability.OFF
+    assert [grant.user_id for grant in detail.user_grants] == [scoped.id]
     view = api.get_integration_for_member(detail.id, scoped, db_session)
-    assert (view.access.owner_email, view.access.user_enabled) == (scoped.email, True)
-    assert view.access.shared_with_everyone is False
+    assert view.access.user_enabled is True
+    with pytest.raises(OnyxError):
+        admin_api.create_integration(
+            _openapi_create(state=IntegrationAvailability.AVAILABLE),
+            scoped,
+            db_session,
+        )
 
 
 def test_a_header_change_keeps_the_stored_credential_fields(
@@ -591,7 +598,6 @@ def test_create_preset_keeps_client_and_host_on_the_oauth_client(
 ) -> None:
     detail = admin_api.create_integration(
         IntegrationCreate(
-            for_organization=True,
             name=f"zendesk-{uuid4().hex[:8]}",
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
             auth_method=IntegrationAuthMethod.OAUTH2,
@@ -632,9 +638,7 @@ def test_create_preset_keeps_client_and_host_on_the_oauth_client(
 _CUSTOM_HEADERS = {"Authorization": "Bearer {token}"}
 
 
-def _custom_app(
-    db_session: Session, owner: User, *, for_organization: bool = False
-) -> int:
+def _custom_app(db_session: Session, owner: User, *, available: bool = False) -> int:
     """A URL-pattern custom app, which only older releases could add."""
     integration, _ = make_app_integration(
         db_session,
@@ -648,10 +652,11 @@ def _custom_app(
     integration.credential_fields = credential_fields_json(None, _CUSTOM_HEADERS)
     integration.installation_policy = (
         PluginInstallationPolicy.AVAILABLE
-        if for_organization
+        if available
         else PluginInstallationPolicy.NOT_AVAILABLE
     )
-    if not for_organization:
+    if not available:
+        set_integration_user_grants__no_commit(integration, [owner.id], db_session)
         set_integration_preferences__no_commit(
             owner.id, [integration.id], True, db_session
         )
@@ -823,11 +828,15 @@ def test_delete_removes_the_kind_row(
     )
 
 
-def test_scoped_manager_cannot_add_for_the_organization(
+def test_a_scoped_manager_cannot_set_the_company_setting(
     db_session: Session, scoped: User
 ) -> None:
     with pytest.raises(OnyxError) as error:
-        admin_api.create_integration(_openapi_create(), scoped, db_session)
+        admin_api.create_integration(
+            _openapi_create(state=IntegrationAvailability.AVAILABLE),
+            scoped,
+            db_session,
+        )
     assert error.value.status_code == 403
 
 
@@ -851,7 +860,7 @@ def test_scoped_owner_manages_its_personal_integration(
     db_session: Session, scoped: User, created: Created
 ) -> None:
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), scoped, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), scoped, db_session
     )
     created.add(detail.id)
     updated = admin_api.update_integration(
@@ -865,7 +874,7 @@ def test_scoped_non_owner_cannot_see_or_change(
     db_session: Session, scoped: User, admin: User, created: Created
 ) -> None:
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), admin, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), admin, db_session
     )
     created.add(detail.id)
     with pytest.raises(OnyxError) as error:
@@ -882,7 +891,7 @@ def test_organization_library_integration_needs_global_manager(
     db_session: Session, scoped: User, created: Created
 ) -> None:
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), scoped, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), scoped, db_session
     )
     created.add(detail.id)
     _make_available(db_session, detail.id)
@@ -904,7 +913,7 @@ def test_group_manager_of_a_shared_plugin_cannot_change_it(
     """A share of an integration with a group manager does not give the right
     to change it."""
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), admin, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), admin, db_session
     )
     created.add(detail.id)
     db_session.add(Integration__User(integration_id=detail.id, user_id=scoped.id))
@@ -916,7 +925,6 @@ def test_group_manager_of_a_shared_plugin_cannot_change_it(
 
 def _oauth_create() -> IntegrationCreate:
     return IntegrationCreate(
-        for_organization=True,
         name=f"oauth-{uuid4().hex[:8]}",
         auth_mode=IntegrationAuthMode.INDIVIDUAL,
         auth_method=IntegrationAuthMethod.OAUTH2,
@@ -1095,7 +1103,6 @@ def test_scoped_owner_starts_the_organization_sign_in_of_its_integration(
     """A scoped manage:actions holder signs in for the organization on an
     integration in its "My uploads"; another member cannot."""
     request = _oauth_create()
-    request.for_organization = False
     request.auth_mode = IntegrationAuthMode.SHARED
     detail = admin_api.create_integration(request, scoped, db_session)
     created.add(detail.id)
@@ -1704,7 +1711,6 @@ def test_member_connect_refuses_a_key_that_the_mcp_server_rejects(
     ):
         integration = admin_api.create_integration(
             IntegrationCreate(
-                for_organization=True,
                 name=f"mcp-{uuid4().hex[:8]}",
                 auth_mode=IntegrationAuthMode.INDIVIDUAL,
                 auth_method=IntegrationAuthMethod.API_KEY,
@@ -1848,7 +1854,7 @@ def test_member_can_block_or_ask_for_an_action_the_admin_allows(
 def test_member_cannot_save_always_allow_for_an_action_that_always_asks(
     db_session: Session, admin: User, member: User, created: Created
 ) -> None:
-    custom_id = created.add(_custom_app(db_session, admin, for_organization=True))
+    custom_id = created.add(_custom_app(db_session, admin, available=True))
 
     with pytest.raises(OnyxError) as error:
         api.save_action_grants(
@@ -1867,14 +1873,13 @@ def test_member_cannot_save_always_allow_for_an_action_that_always_asks(
 def test_member_list_carries_the_craft_fields(
     db_session: Session, admin: User, member: User, created: Created
 ) -> None:
-    custom_id = created.add(_custom_app(db_session, admin, for_organization=True))
+    custom_id = created.add(_custom_app(db_session, admin, available=True))
     with patch(
         "onyx.integrations.service.discover_mcp_tools",
         return_value=MCPToolListing(tools=[], instructions=None),
     ):
         mcp = admin_api.create_integration(
             IntegrationCreate(
-                for_organization=True,
                 name=f"mcp-{uuid4().hex[:8]}",
                 auth_mode=IntegrationAuthMode.NONE,
                 config=McpServerConfigInput(server_url="https://mcp.example.com/mcp"),
@@ -1910,7 +1915,7 @@ def test_member_cannot_reach_a_private_integration(
     db_session: Session, scoped: User, member: User, created: Created
 ) -> None:
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), scoped, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), scoped, db_session
     )
     created.add(detail.id)
     with pytest.raises(OnyxError) as error:
@@ -2154,7 +2159,7 @@ def test_scoped_owner_cannot_move_an_onyx_login_integration(
     db_session: Session, scoped: User, created: Created
 ) -> None:
     detail = admin_api.create_integration(
-        _openapi_create(for_organization=False), scoped, db_session
+        _openapi_create(state=IntegrationAvailability.OFF), scoped, db_session
     )
     created.add(detail.id)
     integration = db_session.get(Integration, detail.id)
@@ -2295,7 +2300,6 @@ def test_a_member_cannot_turn_off_a_required_tool(
 
 def _linear_create() -> IntegrationCreate:
     return IntegrationCreate(
-        for_organization=True,
         name=f"linear-{uuid4().hex[:8]}",
         auth_mode=IntegrationAuthMode.INDIVIDUAL,
         auth_method=IntegrationAuthMethod.OAUTH2,
@@ -2375,7 +2379,6 @@ def test_a_member_row_carries_the_install_setting_for_the_user(
         Integration__UserGroup(
             integration_id=detail.id,
             user_group_id=group.id,
-            permission=None,
             installation_policy=PluginInstallationPolicy.REQUIRED,
         )
     )
@@ -2402,7 +2405,7 @@ def test_literal_header_values_are_masked_and_kept_on_save(
     db_session: Session, scoped: User, created: Created
 ) -> None:
     secret = "static-secret-value-123"
-    request = _openapi_create(for_organization=False)
+    request = _openapi_create(state=IntegrationAvailability.OFF)
     request.header_template = {"X-Api-Key": "{api_key}", "X-Static": secret}
     detail = admin_api.create_integration(request, scoped, db_session)
     created.add(detail.id)
@@ -2671,7 +2674,6 @@ def test_a_document_over_5_mb_is_refused_on_create_and_update(
 
     def create(config: OpenApiConfigInput | GraphQLConfigInput) -> IntegrationCreate:
         return IntegrationCreate(
-            for_organization=True,
             name=f"large-{uuid4().hex[:8]}",
             auth_mode=IntegrationAuthMode.NONE,
             config=config,
@@ -2990,7 +2992,6 @@ def test_a_preset_that_needs_a_sign_in_cannot_be_added_with_none(
     with pytest.raises(OnyxError) as error:
         detail = admin_api.create_integration(
             IntegrationCreate(
-                for_organization=True,
                 name=f"github-{uuid4().hex[:8]}",
                 auth_mode=IntegrationAuthMode.NONE,
                 config=PresetConfigInput(preset_id="GITHUB"),
@@ -3087,7 +3088,6 @@ def test_a_key_is_trimmed_and_a_key_that_a_header_cannot_carry_is_refused(
     ):
         integration = admin_api.create_integration(
             IntegrationCreate(
-                for_organization=True,
                 name=f"mcp-{uuid4().hex[:8]}",
                 auth_mode=IntegrationAuthMode.INDIVIDUAL,
                 auth_method=IntegrationAuthMethod.API_KEY,

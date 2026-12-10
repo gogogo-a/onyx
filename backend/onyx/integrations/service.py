@@ -53,7 +53,6 @@ from onyx.db.integration import (
     list_mcp_servers_by_integration,
     lock_integration,
     lock_integration__no_commit,
-    organization_integration_ids,
     rename_kind_row__no_commit,
     replace_integration_actions__no_commit,
     set_integration_description_if_empty__no_commit,
@@ -65,9 +64,10 @@ from onyx.db.integration_access import (
     UserIntegrationState,
     group_limited_integration_ids,
     load_integration_group_settings,
-    load_integration_shares,
+    load_integration_user_grants,
     load_user_integration_states,
     set_integration_preferences__no_commit,
+    set_integration_user_grants__no_commit,
     user_can_use_integration,
 )
 from onyx.db.integration_connection import (
@@ -94,7 +94,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.external_apps.providers.base import OAuthExternalAppProvider
 from onyx.external_apps.providers.registry import get_onyx_managed_provider
-from onyx.integrations.access import set_member_on__no_commit
+from onyx.integrations.access import availability_scope, set_member_on__no_commit
 from onyx.integrations.actions import (
     count_actions,
     integration_actions,
@@ -192,10 +192,10 @@ from onyx.server.features.integrations.models import (
     IntegrationConfigView,
     IntegrationCreate,
     IntegrationGroupSettingView,
-    IntegrationGroupShare,
     IntegrationShape,
     IntegrationStateReason,
     IntegrationUpdate,
+    IntegrationUserGrantView,
     McpAppAccess,
     McpAppCatalogProduct,
     McpAppProductView,
@@ -301,21 +301,17 @@ _OAUTH_CLIENT_METHODS = frozenset(
 )
 
 
-def is_private(integration: Integration) -> bool:
-    """Private: only the owner and the shares have access."""
-    return integration.installation_policy == PluginInstallationPolicy.NOT_AVAILABLE
-
-
 def manages_integration(user: User, integration: Integration) -> bool:
     """An organization-wide action manager manages each integration. A scoped
-    manager manages the integrations that it owns, while they are private."""
+    manager manages the integrations that it added while their company
+    setting is Off, within the scope of ``access.availability_scope``."""
     authority = has_permission(user, Permission.MANAGE_ACTIONS)
     if authority is PermissionAuthority.GLOBAL:
         return True
     return (
         authority is not PermissionAuthority.NONE
         and integration.owner_user_id == user.id
-        and is_private(integration)
+        and integration.installation_policy == PluginInstallationPolicy.NOT_AVAILABLE
     )
 
 
@@ -492,71 +488,32 @@ def _preset_view(preset: Preset) -> PresetView:
     )
 
 
-def _app_integrations(
-    user: User, db_session: Session
-) -> tuple[
-    dict[int, UserIntegrationState],
-    dict[str, Integration],
-    dict[str, Integration],
-    set[str],
-]:
-    """The user's states, then for each catalog app: the first integration
-    of the organization, the first one that the user can use, and whether the
-    user is outside the groups that an admin gave an integration of it to.
-    An integration is the organization's when it reaches people beyond its
-    owner, or when its owner manages integrations for the organization, as
-    one that an admin turned off. A member's personal copy is not."""
-    states = _integration_states(user, db_session)
-    limited = set(group_limited_integration_ids(user.id, db_session))
-    integrations = list_mcp_app_integrations(db_session)
-    offered = organization_integration_ids(db_session)
-    managers = {
-        owner.id
-        for owner in fetch_users_by_ids(
-            db_session,
-            list(
-                {
-                    integration.owner_user_id
-                    for integration in integrations
-                    if integration.id not in offered
-                    and integration.owner_user_id is not None
-                }
-            ),
-        )
-        if has_global_permission(owner, Permission.MANAGE_ACTIONS)
-    }
-    of_organization: dict[str, Integration] = {}
-    usable: dict[str, Integration] = {}
-    outside: set[str] = set()
-    for integration in integrations:
-        key = str(integration.mcp_app)
-        if integration.id in offered or integration.owner_user_id in managers:
-            of_organization.setdefault(key, integration)
-        if integration.id in states:
-            usable.setdefault(key, integration)
-        elif integration.id in limited:
-            outside.add(key)
-    return states, of_organization, usable, outside
-
-
 def mcp_app_views(
     user: User, db_session: Session, *, for_admin: bool
 ) -> list[McpAppView]:
     """The MCP apps of the catalog, with the caller's state of each. The
-    member list gives the integration that the caller can use; the admin
-    list gives the organization's integration, so that no app is set up for
-    the organization twice."""
-    states, of_organization, usable, outside = _app_integrations(user, db_session)
+    member list gives the integration of each app that the caller can use;
+    the admin list gives the integration of each app, so that no app is set
+    up twice."""
+    states = _integration_states(user, db_session)
+    limited = set(group_limited_integration_ids(user.id, db_session))
+    of_app: dict[str, Integration] = {}
+    usable: dict[str, Integration] = {}
+    outside: set[str] = set()
+    for integration in list_mcp_app_integrations(db_session):
+        key = str(integration.mcp_app)
+        of_app.setdefault(key, integration)
+        if integration.id in states:
+            usable.setdefault(key, integration)
+        elif integration.id in limited:
+            outside.add(key)
     statuses = integration_statuses(list(usable.values()), user, db_session)
-    manages = has_global_permission(user, Permission.MANAGE_ACTIONS)
+    manages = has_permission(user, Permission.MANAGE_ACTIONS) is not (
+        PermissionAuthority.NONE
+    )
     views: list[McpAppView] = []
     for app in sorted(MCP_APPS.values(), key=lambda app: app.name):
         integration = usable.get(app.key)
-        can_add = (
-            integration is None
-            and app.key not in outside
-            and not app.needs_oauth_client
-        )
         if integration is not None:
             state, reason, _ = member_state(
                 states[integration.id], integration, statuses[integration.id]
@@ -564,13 +521,10 @@ def mcp_app_views(
         elif app.key in outside:
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NO_ACCESS
-        elif can_add:
-            state = MemberIntegrationState.NOT_CONNECTED
-            reason = IntegrationStateReason.NEVER_CONNECTED
         else:
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NOT_SET_UP
-        shown = of_organization.get(app.key) if for_admin else integration
+        shown = of_app.get(app.key) if for_admin else integration
         onyx = onyx_client(app) is not None
         views.append(
             McpAppView(
@@ -580,8 +534,7 @@ def mcp_app_views(
                 needs_oauth_client=app.needs_oauth_client,
                 onyx_client_available=onyx,
                 integration_id=shown.id if shown is not None else None,
-                can_add=can_add,
-                can_set_up=manages and app.key not in of_organization,
+                can_set_up=manages and app.key not in of_app,
                 access=McpAppAccess(state=state, reason=reason),
                 redirect_uri=mcp_oauth_redirect_uri(),
                 console_url=app.setup.console_url,
@@ -604,41 +557,6 @@ def mcp_app_views(
             )
         )
     return views
-
-
-def add_member_mcp_app__no_commit(
-    user: User, app_key: str, db_session: Session
-) -> Integration:
-    """A private integration of a catalog MCP app for one member. Only an
-    app that registers its client at sign-in, with no admin setup, only when
-    the member has no integration of it yet, and not when an admin gave it
-    to groups that the member is not in."""
-    app = _mcp_app_or_400(app_key)
-    if app.needs_oauth_client:
-        raise OnyxError(
-            OnyxErrorCode.INVALID_INPUT, f"Ask your admin to set up {app.name}."
-        )
-    _, _, usable, outside = _app_integrations(user, db_session)
-    if app.key in usable:
-        raise OnyxError(
-            OnyxErrorCode.CONFLICT, f"You already have {app.name}. Connect it."
-        )
-    if app.key in outside:
-        raise OnyxError(
-            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
-            f"Your admin gave {app.name} to other groups. Ask your admin for access.",
-        )
-    return create_integration__no_commit(
-        user,
-        IntegrationCreate(
-            name=app.name,
-            description=app.description,
-            auth_mode=IntegrationAuthMode.INDIVIDUAL,
-            auth_method=IntegrationAuthMethod.OAUTH2,
-            config=McpServerConfigInput(mcp_app=app.key),
-        ),
-        db_session,
-    )
 
 
 def preset_views() -> list[PresetView]:
@@ -1480,18 +1398,21 @@ def create_integration__no_commit(
     *,
     save_unreachable_server: bool = False,
 ) -> Integration:
-    """Make the integration, its kind row, its OAuth client and its actions. The user is its owner. For the organization,
-    it is Available to each user; else it is private and on for its owner.
+    """Make the integration, its kind row, its OAuth client and its actions,
+    for the organization. The user is its creator, with no access from that.
+    An organization-wide action manager sets the company setting (Available
+    when left out). A scoped manager adds it Off and given to the manager.
     The caller commits; an error leaves nothing.
     With ``save_unreachable_server``, an MCP server with no sign-in that
     cannot be reached is saved with no actions until a refresh."""
-    if request.for_organization and not has_global_permission(
-        user, Permission.MANAGE_ACTIONS
+    organization_wide = has_global_permission(user, Permission.MANAGE_ACTIONS)
+    if not organization_wide and request.state not in (
+        None,
+        IntegrationAvailability.OFF,
     ):
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
-            "Only an organization-wide action manager can add an integration "
-            "for the organization.",
+            "Only an organization-wide action manager can set the company setting.",
         )
     name = request.name.strip()
     if not name:
@@ -1620,7 +1541,7 @@ def create_integration__no_commit(
         owner_user_id=user.id,
         installation_policy=(
             POLICY_OF_AVAILABILITY[request.state or IntegrationAvailability.AVAILABLE]
-            if request.for_organization
+            if organization_wide
             else PluginInstallationPolicy.NOT_AVAILABLE
         ),
         auth_mode=request.auth_mode,
@@ -1667,7 +1588,8 @@ def create_integration__no_commit(
         with _reaching(name):
             mcp_actions = fetch_mcp_actions(integration, user, db_session)
 
-    if not request.for_organization:
+    if not organization_wide:
+        set_integration_user_grants__no_commit(integration, [user.id], db_session)
         set_integration_preferences__no_commit(
             user.id, [integration.id], True, db_session
         )
@@ -2069,11 +1991,9 @@ def _access_views(
     integrations: Collection[Integration],
     states: Mapping[int, UserIntegrationState],
     statuses: Mapping[int, IntegrationStatus],
-    db_session: Session,
 ) -> dict[int, IntegrationAccess]:
     """The access facts of each integration for the user. ``statuses`` are
     the connection statuses for the user."""
-    owner_emails = _owner_emails(integrations, db_session)
     views: dict[int, IntegrationAccess] = {}
     for integration in integrations:
         state = states.get(integration.id)
@@ -2093,12 +2013,7 @@ def _access_views(
             ),
             user_choice=state.choice if state is not None else None,
             user_enabled=state.turned_on if state is not None else False,
-            owner_email=(
-                owner_emails.get(integration.id) if is_private(integration) else None
-            ),
-            is_owner=integration.owner_user_id == user.id,
             can_manage=manages_integration(user, integration),
-            shared_with_everyone=not is_private(integration),
         )
     return views
 
@@ -2299,7 +2214,6 @@ def _admin_views(
         integrations,
         _integration_states(user, db_session),
         integration_statuses(integrations, user, db_session),
-        db_session,
     )
     action_counts = count_actions(
         [integration.id for integration in integrations], db_session
@@ -2544,12 +2458,11 @@ def admin_detail(
             )
             for setting in load_integration_group_settings(integration.id, db_session)
         ],
-        group_shares=[
-            IntegrationGroupShare(group_id=share.group_id, group_name=share.group_name)
-            for share in load_integration_shares(
-                integration.id, db_session
-            ).group_shares
+        user_grants=[
+            IntegrationUserGrantView(user_id=grant.user_id, email=grant.email)
+            for grant in load_integration_user_grants(integration.id, db_session)
         ],
+        access_scope=availability_scope(user, db_session),
         extra_server_urls=list(integration.extra_server_urls),
     )
 
@@ -2843,7 +2756,7 @@ def _member_views(
     shapes = _shapes(integrations, external_apps, skip_unknown=skip_unknown)
     integrations = [i for i in integrations if i.id in shapes]
     statuses = integration_statuses(integrations, user, db_session)
-    access = _access_views(user, integrations, states, statuses, db_session)
+    access = _access_views(user, integrations, states, statuses)
     mcp_servers = list_mcp_servers_by_integration(
         [
             integration.id
@@ -2924,7 +2837,6 @@ def _no_access_views(
         integrations,
         {},
         {integration.id: status for integration in integrations},
-        db_session,
     )
     return [
         MemberIntegration(
@@ -2938,7 +2850,7 @@ def _no_access_views(
             auth_method=integration.auth_method,
             credential_fields=[],
             status=status,
-            access=access[integration.id].model_copy(update={"owner_email": None}),
+            access=access[integration.id],
             users_can_save_always_allow=integration.users_can_save_always_allow,
             credential_values={},
             external_app_id=None,

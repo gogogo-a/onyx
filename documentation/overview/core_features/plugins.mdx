@@ -10,7 +10,7 @@ Plugins connect Onyx agents to the tools that your team uses. With a plugin, an 
 such as a Linear issue, or take an action, such as post a Slack reply.
 
 A plugin holds skills. An integration is an MCP server or an app that the agent calls.
-Each integration has its own access: your admin makes it available to everyone, or its owner shares it with you.
+Each integration has its own access: your admin makes it available to everyone, or gives it to you or to your group.
 You turn each integration on, and you connect your account to each integration that needs it.
 
 <Note>
@@ -461,7 +461,7 @@ Click **Customize → Integrations**. **Discover** has these sections:
 
 | Section | Integrations |
 | --- | --- |
-| **From your organization** | The integrations that your organization added and the ones that other people shared with you |
+| **From your organization** | The integrations that your organization made available to you |
 | **From Onyx** | The apps built into Onyx that nobody set up yet. Only users who can add integrations see them. Click **Set up** to open the **Add an Integration** page for the app. |
 
 If you can add integrations, **Created by you** lists the integrations that you added.
@@ -490,7 +490,7 @@ The page of an integration shows your state under its name:
 On **Overview**, the **Sign-in** fact **Shared account** means that you use a shared account,
 so the integration can do what that account can do. **Your own account** means that you sign in with your own account,
 so the integration can do only what you can do.
-Integrations that an admin turned off or did not share with you do not show,
+Integrations that an admin turned off or did not give to you do not show,
 unless you added them or installed them before. Their pages say what changed.
 
 Click an integration to open its page. The page shows its state under the name, and **Install**,
@@ -542,18 +542,15 @@ click **...** on its page, then click **Disconnect**. Onyx deletes your connecti
 
 If you have the manage actions permission, click **Add → Add integration** in **Customize**.
 Onyx opens the **Add an Integration** page. Choose the type, fill in the details, then click **Add**.
-Onyx makes a private integration. You are its owner. Only you can use it until you share it.
+If you manage actions for some groups only, Onyx adds the integration off for the organization and gives it to you.
 
-### Share or publish your integration
+### Give your integration to people
 
-Open a private integration that you own or manage, then click **...** on its page:
-
-- Click **Share** to give specific people access. On the Enterprise plan, you can also add groups.
-  A share gives use of the integration only. If the integration uses one account for everybody,
-  each person with access uses the account that you connected. The dialog tells you so.
-- Click **Publish to Org** to make the integration available to the whole organization.
-  Only a user with the organization-wide manage actions permission can publish. For other users,
-  **Publish to Org** is off. Ask an admin to publish the integration.
+Open an integration that you manage, then click **Share** on its page. Add people and, on the Enterprise plan, groups.
+Each of them can then connect the integration. If you manage actions for some groups only,
+you can add only those groups and their members. If the integration uses one account for everybody,
+each person uses the account that you connected. The dialog tells you so.
+Only a user with the organization-wide manage actions permission can make an integration available to everyone.
 
 ## Use integrations in Chat
 

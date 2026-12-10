@@ -319,7 +319,6 @@ def create_custom_tool(
     integration = create_integration__no_commit(
         user,
         IntegrationCreate(
-            for_organization=has_global_permission(user, Permission.MANAGE_ACTIONS),
             name=tool_data.name,
             description=tool_data.description,
             auth_mode=auth.auth_mode,

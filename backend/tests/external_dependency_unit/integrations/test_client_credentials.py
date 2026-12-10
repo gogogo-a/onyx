@@ -104,7 +104,6 @@ def _client_input(secret: str | None = "secret-1") -> OAuthClientInput:
 def _create_request(**overrides: Any) -> IntegrationCreate:
     values: dict[str, Any] = {
         "name": f"cc-{uuid4().hex[:8]}",
-        "for_organization": True,
         "auth_mode": IntegrationAuthMode.SHARED,
         "auth_method": IntegrationAuthMethod.CLIENT_CREDENTIALS,
         "config": McpServerConfigInput(server_url=SERVER_URL),

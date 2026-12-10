@@ -140,39 +140,22 @@ def test_members_and_admins_read_the_catalog(
 ) -> None:
     member = _call(basic_user, "GET", "/integrations/mcp-apps")
     member.raise_for_status()
-    assert _app(member.json(), "linear")["can_add"] is True
-    assert _app(member.json(), GOOGLE)["can_add"] is False
-    linear = _app(member.json(), "linear")
-    assert (linear["access"], linear["can_set_up"]) == (
-        {"state": "not_connected", "reason": "never_connected"},
-        False,
+    google = _app(member.json(), GOOGLE)
+    assert google["can_set_up"] is False and "can_add" not in google
+    assert set(google["access"]) == {"state", "reason"}
+    # Members add no app themselves.
+    assert _call(basic_user, "POST", "/integrations/mcp-apps/linear").status_code in (
+        404,
+        405,
     )
 
     admin = _call(admin_user, "GET", "/admin/integrations/mcp-apps")
     admin.raise_for_status()
     google = _app(admin.json(), GOOGLE)
-    # An admin sets it up for the organization; no one adds it alone.
-    assert google["can_add"] is False and google["needs_oauth_client"] is True
+    assert google["needs_oauth_client"] is True
+    assert google["can_set_up"] is (google["integration_id"] is None)
     assert [product["key"] for product in google["products"]][:2] == ["gmail", "drive"]
     assert _call(basic_user, "GET", "/admin/integrations/mcp-apps").status_code == 403
-
-
-def test_a_member_adds_an_app_once(basic_user: DATestUser, created: list[int]) -> None:
-    response = _call(basic_user, "POST", "/integrations/mcp-apps/linear")
-    response.raise_for_status()
-    created.append(response.json()["id"])
-    access = response.json()["access"]
-    assert (access["state"], access["reason"]) == ("not_connected", "never_connected")
-    assert _call(basic_user, "POST", "/integrations/mcp-apps/linear").status_code == 409
-    assert (
-        _call(basic_user, "POST", f"/integrations/mcp-apps/{GOOGLE}").status_code == 400
-    )
-    catalog = _call(basic_user, "GET", "/integrations/mcp-apps").json()
-    linear = _app(catalog, "linear")
-    assert (linear["can_add"], linear["integration_id"]) == (
-        False,
-        response.json()["id"],
-    )
 
 
 def test_an_mcp_app_with_a_server_url_is_refused(admin_user: DATestUser) -> None:

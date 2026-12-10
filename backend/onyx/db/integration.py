@@ -830,8 +830,8 @@ def delete_integration__no_commit(
     integration: Integration, db_session: Session
 ) -> None:
     """Delete the integration and then its API kind row. The MCP servers,
-    connections, actions, policies, OAuth client, shares, choices and links go
-    by cascade."""
+    connections, actions, policies, OAuth client, group settings, user
+    grants, choices and links go by cascade."""
     tool_id = integration.tool_id
     external_app_id = integration.external_app_id
     api_app_id = integration.api_app_id

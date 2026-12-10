@@ -20,7 +20,6 @@ from onyx.db.enums import (
     IntegrationKind,
     MCPTransport,
     PluginInstallationPolicy,
-    SkillSharePermission,
 )
 from onyx.db.external_app import delete_external_app__no_commit
 from onyx.db.integration import (
@@ -261,24 +260,32 @@ def set_integration_access(
         PluginInstallationPolicy.NOT_AVAILABLE
     ),
     owner_user_id: UUID | None = None,
-    shared_user_ids: Sequence[UUID] = (),
-    shared_group_ids: Sequence[int] = (),
+    granted_user_ids: Sequence[UUID] = (),
+    available_group_ids: Sequence[int] = (),
 ) -> None:
-    """Set the owner and the company install setting of the integration, and
-    add a share for each user and group."""
+    """Set the creator and the company install setting of the integration,
+    give it to each user, and make it Available to each group. A Not
+    available integration is also given to its creator, as the upgrade gives
+    each private integration to its owner."""
     integration.owner_user_id = owner_user_id
     integration.installation_policy = installation_policy
+    granted = set(granted_user_ids)
+    if (
+        owner_user_id is not None
+        and installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
+    ):
+        granted.add(owner_user_id)
     db_session.add_all(
         Integration__User(integration_id=integration.id, user_id=user_id)
-        for user_id in shared_user_ids
+        for user_id in sorted(granted)
     )
     db_session.add_all(
         Integration__UserGroup(
             integration_id=integration.id,
             user_group_id=group_id,
-            permission=SkillSharePermission.VIEWER,
+            installation_policy=PluginInstallationPolicy.AVAILABLE,
         )
-        for group_id in shared_group_ids
+        for group_id in available_group_ids
     )
     db_session.commit()
 
@@ -293,8 +300,8 @@ def give_access(
     turned_on_for: Sequence[UUID] = (),
 ) -> None:
     """``published``: each user has access, with ``installation_policy``
-    (Available when None). Else the integrations are private and only the
-    owner has access. Each user of ``turned_on_for`` connected them."""
+    (Available when None). Else the integrations are Off and given only to
+    ``owner_user_id``. Each user of ``turned_on_for`` connected them."""
     for integration in integrations:
         set_integration_access(
             db_session,

@@ -350,10 +350,10 @@ def test_group_shared_skill_is_published_with_a_free_name_on_a_clash(
         db_session.rollback()
 
 
-def _group_shared_integration(
+def _group_integration(
     db_session: Session, group: UserGroup, owner: User | None
 ) -> Integration:
-    """A private MCP integration that is shared with the group."""
+    """An MCP integration that is Off and Available to the group."""
     integration = Integration(
         kind=IntegrationKind.MCP,
         name="downgrade-mcp",
@@ -376,14 +376,14 @@ def _group_shared_integration(
         Integration__UserGroup(
             integration_id=integration.id,
             user_group_id=group.id,
-            permission=SkillSharePermission.VIEWER,
+            installation_policy=PluginInstallationPolicy.AVAILABLE,
         )
     )
     db_session.flush()
     return integration
 
 
-def _user_shares(db_session: Session, integration: Integration) -> set[UUID]:
+def _user_grants(db_session: Session, integration: Integration) -> set[UUID]:
     return set(
         db_session.scalars(
             select(Integration__User.user_id).where(
@@ -399,17 +399,17 @@ def _user_shares(db_session: Session, integration: Integration) -> set[UUID]:
     "company",
     [PluginInstallationPolicy.NOT_AVAILABLE, PluginInstallationPolicy.AVAILABLE],
 )
-def test_group_shared_integration_gives_its_members_a_share(
+def test_a_group_integration_gives_its_members_a_grant(
     db_session: Session, has_owner: bool, company: PluginInstallationPolicy
 ) -> None:
     """The members of a removed group keep the integration through a user
-    share. The company setting does not change, so an integration that an
+    grant. The company setting does not change, so an integration that an
     admin closed stays closed and none opens to the organization."""
     try:
         owner = _make_user(db_session, in_basic=True)
         member = _make_user(db_session, in_basic=True)
         group = _make_group(db_session, [member])
-        integration = _group_shared_integration(
+        integration = _group_integration(
             db_session, group, owner if has_owner else None
         )
         integration.installation_policy = company
@@ -419,29 +419,21 @@ def test_group_shared_integration_gives_its_members_a_share(
 
         db_session.refresh(integration)
         assert integration.installation_policy == company
-        assert _user_shares(db_session, integration) == {member.id}
+        assert _user_grants(db_session, integration) == {member.id}
     finally:
         db_session.rollback()
 
 
 @pytest.mark.usefixtures("tenant_context")
-def test_a_group_setting_gives_its_members_a_share(db_session: Session) -> None:
-    """A group row with no share but an Available setting gave its members
-    access, so they keep it. A Not available setting gives none."""
+def test_a_not_available_group_setting_gives_no_grant(db_session: Session) -> None:
+    """An Available group setting gave its members access, so they keep it. A
+    Not available setting gives none."""
     try:
         member = _make_user(db_session, in_basic=True)
         open_group = _make_group(db_session, [member])
         closed_member = _make_user(db_session, in_basic=True)
         closed_group = _make_group(db_session, [closed_member])
-        integration = _group_shared_integration(db_session, open_group, None)
-        db_session.query(Integration__UserGroup).filter_by(
-            integration_id=integration.id
-        ).update(
-            {
-                "permission": None,
-                "installation_policy": PluginInstallationPolicy.AVAILABLE,
-            }
-        )
+        integration = _group_integration(db_session, open_group, None)
         db_session.add(
             Integration__UserGroup(
                 integration_id=integration.id,
@@ -453,7 +445,7 @@ def test_a_group_setting_gives_its_members_a_share(db_session: Session) -> None:
 
         remove_custom_user_groups__no_commit(db_session)
 
-        assert _user_shares(db_session, integration) == {member.id}
+        assert _user_grants(db_session, integration) == {member.id}
     finally:
         db_session.rollback()
 
