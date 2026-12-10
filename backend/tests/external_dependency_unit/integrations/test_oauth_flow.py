@@ -336,7 +336,9 @@ def test_mcp_known_provider_sign_in_uses_sdk_exchange(
         auth_mode=IntegrationAuthMode.INDIVIDUAL,
         auth_method=IntegrationAuthMethod.OAUTH2,
         oauth_client=new_oauth_client(
-            IntegrationOAuthProviderMode.MANUAL, client_id="mcp-client"
+            IntegrationOAuthProviderMode.MANUAL,
+            client_id="mcp-client",
+            scopes=["read", "write"],
         ),
     )
     give_access(db_session, [integration])
@@ -365,6 +367,7 @@ def test_mcp_known_provider_sign_in_uses_sdk_exchange(
     query = _query(url)
     assert query["resource"] == "https://mcp.example.test/mcp"
     assert query["client_id"] == "mcp-client"
+    assert query["scope"] == "read write"
 
     with patch(
         "onyx.server.features.mcp.oauth.mcp_ssrf_httpx_client_factory",
@@ -384,6 +387,8 @@ def test_mcp_known_provider_sign_in_uses_sdk_exchange(
         "mcp-access",
         "mcp-refresh",
     )
+    # The token response gives no scope, so the requested scopes were granted.
+    assert connection.granted_scopes == ["read", "write"]
 
 
 def test_mcp_server_change_during_the_token_exchange_is_refused(

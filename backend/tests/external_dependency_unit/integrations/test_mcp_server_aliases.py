@@ -25,7 +25,10 @@ from onyx.db.integration import (
     get_integration_by_kind_row,
     get_integration_of_mcp_server,
 )
-from onyx.db.integration_access import load_integration_group_settings
+from onyx.db.integration_access import (
+    load_integration_group_settings,
+    load_integration_user_grants,
+)
 from onyx.db.integration_connection import get_connection
 from onyx.db.integration_policy import list_persona_integration_links
 from onyx.db.models import (
@@ -407,6 +410,50 @@ def test_a_private_user_list_round_trips_and_clears(
         existing_server_id=server_id,
     )
     assert mcp_api.get_mcp_server_alias(server_id, db_session, admin).users == []
+
+
+def test_a_public_edit_keeps_the_user_grants_of_a_public_server(
+    db_session: Session,
+    admin: User,
+    make_test_user: MakeTestUser,
+    created: list[int],
+) -> None:
+    other = make_test_user("mcp-alias-granted")
+    server_id = _upsert(db_session, admin, created)
+    integration = _integration(db_session, server_id)
+    admin_api.set_integration_availability(
+        integration.id,
+        IntegrationAvailabilityUpdate(
+            state=IntegrationAvailability.AVAILABLE,
+            group_settings=[],
+            user_ids=[other.id],
+        ),
+        admin,
+        db_session,
+    )
+
+    def granted() -> list[object]:
+        return [
+            grant.user_id
+            for grant in load_integration_user_grants(integration.id, db_session)
+        ]
+
+    mcp_api.update_mcp_server_alias(
+        server_id, MCPServerSimpleUpdateRequest(is_public=True), db_session, admin
+    )
+    assert granted() == [other.id]
+
+    # A private server that turns public loses its user grants.
+    mcp_api.update_mcp_server_alias(
+        server_id,
+        MCPServerSimpleUpdateRequest(is_public=False, users=[other.id]),
+        db_session,
+        admin,
+    )
+    mcp_api.update_mcp_server_alias(
+        server_id, MCPServerSimpleUpdateRequest(is_public=True), db_session, admin
+    )
+    assert granted() == []
 
 
 def test_agent_tool_ids_round_trip_through_the_integration_links(

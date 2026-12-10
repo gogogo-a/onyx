@@ -47,6 +47,7 @@ from onyx.tools.models import (
     CodeModeResultKind,
     CodeModeResultSpec,
     CustomToolCallSummary,
+    CustomToolErrorInfo,
     IntegrationActionRef,
     ToolApprovalScope,
     ToolContext,
@@ -239,34 +240,49 @@ class MCPTool(Tool):
         rejected_token_fingerprint: str | None,
         invocation: ToolInvocation,
         context: ToolContext,
+        refused: ToolResult | None = None,
     ) -> ToolResult | PendingToolInput:
         """The server refused the call for a missing scope. The user signs in
         again when that sign-in would grant more; otherwise the app's client
-        or the admin does not allow the permission."""
-        if scope_step_up(
+        or the admin does not allow the permission. ``refused``: the error
+        result that the server sent, which the failure keeps, so a program
+        receives its CallToolResult."""
+        step_up = scope_step_up(
             credentials, rejected_token_fingerprint=rejected_token_fingerprint
-        ):
-            return self._sign_in_failed(
-                failed_tool_result(
-                    tool_name=self._name,
-                    integration_id=self._integration_id,
-                    message=f"{self._integration_name} needs more access for the "
-                    f"{self._name} tool. Reconnect {self._integration_name} to "
-                    "grant it.",
-                    status_code=403,
-                    is_auth_error=True,
-                ),
-                invocation,
-                context,
-            )
-        return failed_tool_result(
+        )
+        message = (
+            f"{self._integration_name} needs more access for the {self._name} "
+            f"tool. Reconnect {self._integration_name} to grant it."
+            if step_up
+            else f"{self._integration_name} refused the {self._name} tool: the "
+            "OAuth client of the integration, or your admin, does not allow the "
+            "permission that it needs."
+        )
+        failure = failed_tool_result(
             tool_name=self._name,
             integration_id=self._integration_id,
-            message=f"{self._integration_name} refused the {self._name} tool: the "
-            "OAuth client of the integration, or your admin, does not allow the "
-            "permission that it needs.",
+            message=message,
             status_code=403,
+            is_auth_error=step_up,
         )
+        if refused is not None and isinstance(refused.details, CustomToolCallSummary):
+            failure = refused.model_copy(
+                update={
+                    "content": f"{message}\n{refused.content}",
+                    "details": refused.details.model_copy(
+                        update={
+                            "error": CustomToolErrorInfo(
+                                status_code=403,
+                                message=message,
+                                is_auth_error=step_up,
+                            )
+                        }
+                    ),
+                }
+            )
+        if step_up:
+            return self._sign_in_failed(failure, invocation, context)
+        return failure
 
     def _sign_in_failed(
         self, failure: ToolResult, invocation: ToolInvocation, context: ToolContext
@@ -365,17 +381,23 @@ class MCPTool(Tool):
             if tool_result.is_error:
                 logger.info("MCP tool '%s' reported an error", self._name)
                 error_text = json.dumps(view.payload).lower()
+                refused = self._error_result(
+                    (
+                        view.payload["tool_result"]
+                        if view.payload.keys() == {"tool_result"}
+                        else view.payload
+                    ),
+                    view.call_result,
+                    view.files,
+                )
                 if credentials.auth_method is IntegrationAuthMethod.OAUTH2 and any(
                     indicator in error_text for indicator in _SCOPE_ERROR_INDICATORS
                 ):
                     outcome = MCPToolCallStatus.AUTH_ERROR
-                    return self._scope_refused(credentials, None, invocation, context)
-                message = (
-                    view.payload["tool_result"]
-                    if view.payload.keys() == {"tool_result"}
-                    else view.payload
-                )
-                return self._error_result(message, view.call_result, view.files)
+                    return self._scope_refused(
+                        credentials, None, invocation, context, refused
+                    )
+                return refused
 
             logger.info("MCP tool '%s' executed successfully", self._name)
             response = ToolResult(

@@ -98,6 +98,32 @@ def test_list_all_users_basic_info_allows_non_admin_when_flag_off(
     assert [u.email for u in result] == ["human@example.com"]
 
 
+@patch(
+    "onyx.server.manage.users.get_security_settings",
+    return_value=_settings(user_directory_admin_only=True),
+)
+@patch("onyx.server.manage.users.get_all_users")
+def test_list_all_users_basic_info_takes_only_a_permission_that_gives_resources(
+    mock_get_all_users: MagicMock,
+    _mock_settings: MagicMock,
+) -> None:
+    """Each user holds Basic Access, so as ``manageable_for`` it would
+    skip the directory restriction."""
+    basic = MagicMock()
+    basic.effective_permissions = [Permission.BASIC_ACCESS.value]
+    mock_get_all_users.return_value = [_fake_user("human@example.com")]
+
+    with pytest.raises(OnyxError) as exc_info:
+        list_all_users_basic_info(
+            include_api_keys=False,
+            user=basic,
+            db_session=MagicMock(),
+            manageable_for=Permission.BASIC_ACCESS,
+        )
+
+    assert exc_info.value.error_code is OnyxErrorCode.INVALID_INPUT
+
+
 def test_me_service_account_skips_tenant_mapping_lookup() -> None:
     """/me must not consult the tenant mapping for a multi-tenant service
     account (its synthetic email has no UserTenantMapping row and the lookup

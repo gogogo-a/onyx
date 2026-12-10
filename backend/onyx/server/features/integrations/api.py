@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from onyx.auth.permissions import require_permission
 from onyx.db.engine.sql_engine import get_session
-from onyx.db.enums import IntegrationAuthMode, Permission
+from onyx.db.enums import IntegrationAuthMode, Permission, PluginInstallationPolicy
+from onyx.db.integration_access import load_user_integration_states
+from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import User
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
@@ -157,8 +159,18 @@ def delete_member_connection(
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
 ) -> MemberIntegration:
+    """Disconnect. A Required integration stays on: with an individual
+    sign-in, Disconnect deletes only the user's sign-in."""
     integration = get_member_integration(user, integration_id, db_session)
-    set_member_on__no_commit(user.id, integration, False, db_session)
+    if integration.auth_mode is IntegrationAuthMode.INDIVIDUAL and any(
+        state.installation_policy == PluginInstallationPolicy.REQUIRED
+        for state in load_user_integration_states(
+            [user.id], db_session, [integration.id]
+        )
+    ):
+        delete_connection__no_commit(db_session, integration.id, user.id)
+    else:
+        set_member_on__no_commit(user.id, integration, False, db_session)
     db_session.commit()
     return member_view(user, integration, db_session)
 

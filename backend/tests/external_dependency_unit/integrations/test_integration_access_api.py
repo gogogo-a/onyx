@@ -458,19 +458,23 @@ def test_connect_and_disconnect_turn_an_integration_on_and_off(
     # An individual sign-in connects through its own sign-in.
     assert _status(lambda: _set_enabled(member, individual, True, db_session)) == 400
 
-    # Required cannot go off, for either sign-in.
-    for integration_id in (no_sign_in, individual):
-        _set_policy(
-            admin, integration_id, PluginInstallationPolicy.REQUIRED, db_session
-        )
-        assert (
-            _status(
-                lambda integration_id=integration_id: api.delete_member_connection(
-                    integration_id, member, db_session
-                )
-            )
-            == 400
-        )
+    # Required cannot go off. Disconnect of an individual sign-in deletes
+    # only the member's sign-in.
+    _set_policy(admin, no_sign_in, PluginInstallationPolicy.REQUIRED, db_session)
+    assert (
+        _status(lambda: api.delete_member_connection(no_sign_in, member, db_session))
+        == 400
+    )
+    _set_policy(admin, individual, PluginInstallationPolicy.REQUIRED, db_session)
+    api.save_member_connection(
+        individual, ConnectionFieldsRequest(fields={"api_key": "k"}), member, db_session
+    )
+    disconnected = api.delete_member_connection(individual, member, db_session)
+    assert disconnected.status.state is not ConnectionState.CONNECTED
+    assert (disconnected.access.required, disconnected.access.user_choice) == (
+        True,
+        True,
+    )
 
 
 def test_one_availability_write_sets_who_gets_an_integration(
@@ -765,7 +769,12 @@ def test_a_scoped_manager_cannot_change_an_integration_of_another(
     created: list[int],
 ) -> None:
     of_admin = _create(admin, db_session, created, state=IntegrationAvailability.OFF)
-    _give(admin, of_admin, [scoped.id], db_session)
+    _give(admin, of_admin, [scoped.id, member.id], db_session)
+
+    # It can use the integration, so it sees it, but not whom it is given to.
+    assert (
+        admin_api.get_integration_admin(of_admin, scoped, db_session).user_grants == []
+    )
 
     assert _status(lambda: _give(scoped, of_admin, [member.id], db_session)) == 403
     db_session.rollback()
@@ -939,3 +948,71 @@ def test_a_scoped_manager_sets_no_setting_of_a_group_it_does_not_manage(
         )
         == 403
     )
+
+
+def test_only_more_access_waits_for_the_setup(
+    db_session: Session,
+    admin: User,
+    member: User,
+    other: User,
+    group: UserGroup,
+    managed_group: UserGroup,
+    created: list[int],
+) -> None:
+    integration_id = _create(
+        admin,
+        db_session,
+        created,
+        state=IntegrationAvailability.AVAILABLE,
+        sign_in=True,
+    )
+    admin_api.save_organization_connection(
+        integration_id,
+        ConnectionFieldsRequest(fields={"api_key": "k"}),
+        admin,
+        db_session,
+    )
+
+    def put(
+        state: IntegrationAvailability,
+        user_ids: list[UUID] | None = None,
+        *groups: tuple[UserGroup, IntegrationAvailability | None],
+    ) -> AdminIntegrationDetail:
+        return admin_api.set_integration_availability(
+            integration_id,
+            IntegrationAvailabilityUpdate(
+                state=state,
+                group_settings=[
+                    IntegrationGroupSettingChange(group_id=g.id, state=s)
+                    for g, s in groups
+                ],
+                user_ids=user_ids,
+            ),
+            admin,
+            db_session,
+        )
+
+    available = IntegrationAvailability.AVAILABLE
+    put(
+        available,
+        [member.id, other.id],
+        (group, IntegrationAvailability.REQUIRED),
+    )
+    admin_api.delete_organization_connection(integration_id, admin, db_session)
+
+    # Less access than now: a user, a group setting, and a group with no
+    # setting of its own that goes Off.
+    assert [grant.user_id for grant in put(available, [member.id]).user_grants] == [
+        member.id
+    ]
+    assert put(available, None, (group, None)).group_settings == []
+    put(available, None, (managed_group, IntegrationAvailability.OFF))
+    # More access than now.
+    for more in (
+        lambda: put(IntegrationAvailability.REQUIRED),
+        lambda: put(available, [member.id, other.id]),
+        lambda: put(available, None, (managed_group, available)),
+        lambda: put(available, None, (group, IntegrationAvailability.REQUIRED)),
+    ):
+        assert _status(more) == 400
+        db_session.rollback()

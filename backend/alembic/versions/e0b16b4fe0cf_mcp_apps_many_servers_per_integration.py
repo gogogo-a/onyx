@@ -42,8 +42,9 @@ integration to the company, to groups or to users, and the creator gets no
 access from being the creator. So that nobody loses access, each integration
 that is not turned off gives its owner an explicit grant (one row for each
 such integration with an owner), the user shares stay as grants, and a group
-share becomes an Available group setting; the share column of the group rows
-goes.
+share of an Off integration becomes an Available group setting. A group share
+of another integration goes, so that its members keep the company setting, as
+before. The share column of the group rows goes.
 
 The choices and the settings change first, before the DDL takes its exclusive
 locks, so the insert holds only row locks while it runs. They stay in the
@@ -182,9 +183,15 @@ def upgrade() -> None:
             "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
             "WHERE installation_policy = 'DEFAULT'"
         )
+        # A group share with no setting gave its members the company
+        # setting, at least Available. With the company setting Off, the
+        # share becomes Available; else the row goes, so that the members
+        # keep the company setting, such as Required.
         op.execute(
             "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
-            "WHERE permission IS NOT NULL AND installation_policy IS NULL"
+            "WHERE permission IS NOT NULL AND installation_policy IS NULL "
+            "AND integration_id IN (SELECT id FROM integration "
+            "WHERE installation_policy = 'NOT_AVAILABLE')"
         )
         op.execute(
             "DELETE FROM integration__user_group WHERE installation_policy IS NULL"

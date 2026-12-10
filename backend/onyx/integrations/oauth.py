@@ -389,6 +389,7 @@ def _start_mcp(
                 client_information_fingerprint=(
                     mcp_oauth_client_information_fingerprint(client_information)
                 ),
+                scope=" ".join(oauth_client.scopes) if oauth_client.scopes else None,
                 resource=AnyUrl(server.server_url),
             ),
         )

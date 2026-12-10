@@ -33,7 +33,7 @@ Group or user restriction needs EE.
   for the servers of an app, filtered by the page search, with an
   Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only; a server that any integration serves, also one that is Off, is not requested) (Install Setting is shown as Not
   available and locked while its `setup_reason` is set; `PUT .../availability`
-  refuses all but off then); a type filter and
+  then refuses only a change that gives more access than now); a type filter and
   search. The "Add"
   menu (here and on the Customize Integrations tab) has MCP server, Custom
   API and From catalog. Built-in apps (presets) are added from From catalog

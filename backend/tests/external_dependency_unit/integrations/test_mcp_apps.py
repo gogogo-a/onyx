@@ -16,21 +16,31 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from onyx.agents.tools import ToolInvocation
 from onyx.db.enums import (
+    IntegrationActionPolicyValue,
     IntegrationAuthMethod,
     IntegrationAuthMode,
     IntegrationConnectionStatus,
     IntegrationOAuthProviderMode,
+    MCPTransport,
 )
 from onyx.db.integration import (
     list_integration_actions,
     list_mcp_servers,
+    set_policy_rows__no_commit,
 )
 from onyx.db.integration_connection import get_connection, get_oauth_client
-from onyx.db.models import Integration, User
+from onyx.db.models import (
+    Integration,
+    IntegrationAction,
+    IntegrationActionPolicy,
+    User,
+)
+from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations import mcp_apps
 from onyx.integrations.access import (
@@ -50,6 +60,7 @@ from onyx.integrations.service import (
     load_unloaded_mcp_actions,
     mcp_app_views,
     member_view,
+    refresh_actions__no_commit,
     update_integration__no_commit,
 )
 from onyx.llm.cancellation import CancellationSignal
@@ -703,6 +714,7 @@ def test_onyx_client_is_never_stored_and_signs_in_only_where_allowed(
         is IntegrationConnectionStatus.CONNECTED
     )
 
+    delete_integrations(db_session, [integration.id])
     own = _create(
         db_session,
         admin,
@@ -917,7 +929,9 @@ def test_admin_states_and_the_required_flag(
         oauth_client=None,
         policy=IntegrationAvailability.REQUIRED,
     )
-    off_one = _create(db_session, admin, None, policy=IntegrationAvailability.OFF)
+    off_one = _add_app(
+        db_session, admin, _probe_app(monkeypatch), IntegrationAvailability.OFF
+    )
 
     def states() -> dict[
         int, tuple[IntegrationAvailability, IntegrationStateReason | None]
@@ -967,3 +981,178 @@ def test_onyx_client_is_withheld_from_a_server_off_the_catalog_host(
     db_session.commit()
 
     assert asyncio.run(storage.get_client_info()) is None
+
+
+def test_a_product_that_the_catalog_dropped_turns_off_with_onyx_client(
+    db_session: Session, admin: User, vendor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _onyx_google(monkeypatch, vendor)
+    integration = _create(db_session, admin, None, oauth_client=None)
+    google = mcp_apps.MCP_APPS[GOOGLE]
+    monkeypatch.setitem(
+        mcp_apps.MCP_APPS,
+        GOOGLE,
+        google.model_copy(
+            update={"products": tuple(p for p in google.products if p.key != "gmail")}
+        ),
+    )
+
+    with pytest.raises(OnyxError):
+        _set_products(db_session, admin, integration, McpAppProductInput(key="gmail"))
+    db_session.rollback()
+    _set_products(
+        db_session, admin, integration, McpAppProductInput(key="gmail", enabled=False)
+    )
+
+    assert not any(s.enabled for s in list_mcp_servers(integration.id, db_session))
+
+
+def test_onyx_client_signs_in_only_over_the_catalog_scheme(
+    db_session: Session, admin: User, vendor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _onyx_google(monkeypatch, vendor)
+    google = mcp_apps.MCP_APPS[GOOGLE]
+    monkeypatch.setitem(
+        mcp_apps.MCP_APPS,
+        GOOGLE,
+        google.model_copy(
+            update={
+                "products": tuple(
+                    product.model_copy(
+                        update={"url": product.url.replace("http://", "https://")}
+                    )
+                    for product in google.products
+                )
+            }
+        ),
+    )
+
+    with pytest.raises(OnyxError):
+        _create(
+            db_session,
+            admin,
+            [McpAppProductInput(key="gmail", url=f"{vendor}/mail/mcp")],
+            oauth_client=None,
+        )
+
+
+def test_a_sign_in_loads_only_the_products_that_have_no_actions(
+    db_session: Session, admin: User, vendor: str
+) -> None:
+    integration = _create(db_session, admin, _products(vendor))
+    (whoami,) = [
+        action
+        for action in list_integration_actions(integration.id, db_session)
+        if action.key == "gmail__whoami"
+    ]
+    # A tool that the admin's listing has and the member's may not.
+    db_session.add(
+        IntegrationAction(
+            integration_id=integration.id,
+            key="gmail__only_for_the_admin",
+            source=whoami.source,
+            display_name="Only for the admin",
+            description=None,
+            read_only=True,
+            default_policy=whoami.default_policy,
+            mcp_server_id=whoami.mcp_server_id,
+        )
+    )
+    db_session.commit()
+
+    _sign_in(db_session, vendor, integration, admin)
+
+    keys = {a.key for a in list_integration_actions(integration.id, db_session)}
+    assert {"gmail__only_for_the_admin", "drive__whoami"} <= keys
+
+
+def test_a_refresh_keeps_the_policies_of_a_product_that_is_off(
+    db_session: Session, admin: User, vendor: str
+) -> None:
+    integration = _create(db_session, admin, _products(vendor))
+    _sign_in(db_session, vendor, integration, admin)
+    set_policy_rows__no_commit(
+        integration_id=integration.id,
+        user_id=None,
+        values={
+            "drive__whoami": IntegrationActionPolicyValue.BLOCKED,
+            "gmail__gone": IntegrationActionPolicyValue.BLOCKED,
+        },
+        db_session=db_session,
+    )
+    db_session.commit()
+    _set_products(
+        db_session, admin, integration, McpAppProductInput(key="drive", enabled=False)
+    )
+
+    refresh_actions__no_commit(admin, integration, db_session)
+    db_session.commit()
+
+    assert set(
+        db_session.scalars(
+            select(IntegrationActionPolicy.action).where(
+                IntegrationActionPolicy.integration_id == integration.id,
+                IntegrationActionPolicy.action.in_(["drive__whoami", "gmail__gone"]),
+            )
+        )
+    ) == {"drive__whoami"}
+
+
+def test_an_app_is_set_up_once(
+    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = _probe_app(monkeypatch)
+    _add_app(db_session, admin, key)
+
+    with pytest.raises(OnyxError) as error:
+        _add_app(db_session, admin, key)
+    assert error.value.error_code is OnyxErrorCode.CONFLICT
+
+
+def test_an_app_keeps_its_oauth_sign_in(
+    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    integration = _add_app(db_session, admin, _probe_app(monkeypatch))
+
+    with pytest.raises(OnyxError):
+        update_integration__no_commit(
+            admin,
+            integration.id,
+            IntegrationUpdate(auth_mode=IntegrationAuthMode.NONE),
+            db_session,
+        )
+    db_session.rollback()
+    assert get_oauth_client(db_session, integration.id) is not None
+
+
+def test_a_new_oauth_client_keeps_the_transport(
+    db_session: Session, admin: User, vendor: str
+) -> None:
+    integration = create_integration__no_commit(
+        admin,
+        IntegrationCreate(
+            name="Google Workspace",
+            auth_mode=IntegrationAuthMode.INDIVIDUAL,
+            auth_method=IntegrationAuthMethod.OAUTH2,
+            oauth_client=MOCK_CLIENT,
+            config=McpServerConfigInput(
+                mcp_app=GOOGLE, products=_products(vendor), transport=MCPTransport.SSE
+            ),
+        ),
+        db_session,
+    )
+    db_session.commit()
+
+    update_integration__no_commit(
+        admin,
+        integration.id,
+        IntegrationUpdate(
+            oauth_client=MOCK_CLIENT.model_copy(update={"client_id": "another"})
+        ),
+        db_session,
+    )
+    db_session.commit()
+
+    assert {s.transport for s in list_mcp_servers(integration.id, db_session)} == {
+        MCPTransport.SSE
+    }

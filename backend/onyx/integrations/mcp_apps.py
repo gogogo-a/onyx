@@ -151,12 +151,21 @@ def product_allowed(product: McpAppProduct, onyx: bool) -> bool:
     return not onyx or product.onyx_client
 
 
+def on_catalog_host(product: McpAppProduct | None, url: str) -> bool:
+    """Whether ``url`` has the scheme and host of the catalog product. Onyx's
+    own client signs in only there, so its tokens never go over plain HTTP
+    or to another host."""
+    if product is None:
+        return False
+    parsed, catalog = urlparse(url), urlparse(product.url)
+    return (parsed.scheme, parsed.hostname) == (catalog.scheme, catalog.hostname)
+
+
 def on_catalog_hosts(app: McpApp, servers: Sequence[MCPServer]) -> bool:
     """Whether each server of the app is a catalog product at the catalog's
     host. Onyx's own client serves an integration only then."""
     return all(
-        (product := app.product(server.product_key)) is not None
-        and urlparse(server.server_url).hostname == urlparse(product.url).hostname
+        on_catalog_host(app.product(server.product_key), server.server_url)
         for server in servers
     )
 

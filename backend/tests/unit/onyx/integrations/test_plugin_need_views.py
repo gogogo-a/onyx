@@ -124,6 +124,34 @@ def test_two_integrations_with_one_url_use_the_one_closest_to_usable() -> None:
     assert (view.state, view.integration_id) == (PluginNeedState.CONNECTED, 2)
 
 
+def test_of_two_integrations_that_are_off_the_one_with_a_sign_in_wins() -> None:
+    need = PluginNeed(name="tickets", url="https://tickets.test/mcp", transport="http")
+    needs_sign_in, off = (
+        integration.model_copy(
+            update={
+                "access": integration.access.model_copy(
+                    update={"state": MemberIntegrationState.NOT_CONNECTED}
+                ),
+                "status": IntegrationStatus(state=state, reason=None),
+            }
+        )
+        for integration, state in (
+            (
+                _integration(1, IntegrationKind.MCP, "https://tickets.test/mcp"),
+                ConnectionState.NEEDS_RECONNECT,
+            ),
+            (
+                _integration(2, IntegrationKind.MCP, "https://tickets.test/mcp"),
+                ConnectionState.CONNECTED,
+            ),
+        )
+    )
+
+    [view] = need_views([need], [needs_sign_in, off])
+
+    assert (view.state, view.integration_id) == (PluginNeedState.NOT_CONNECTED, 2)
+
+
 def test_every_integration_that_shares_a_need_url_gets_its_server_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

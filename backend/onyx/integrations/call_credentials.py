@@ -14,6 +14,7 @@ from onyx.db.enums import (
     IntegrationOAuthProviderMode,
 )
 from onyx.db.integration import get_integration_by_id
+from onyx.db.integration_access import user_can_use_integration
 from onyx.db.integration_connection import (
     delete_connection__no_commit,
     get_connection_by_id,
@@ -143,20 +144,25 @@ def resolve_fresh_call_credentials(
     credentials: CallCredentials, acting_user_id: UUID | None
 ) -> CallCredentials | ConnectionProblem:
     """``resolve_call_credentials`` in a session of its own, for a call that
-    runs after construction. A problem when the endpoint changed since
+    runs after construction. A problem when the caller no longer has access
+    to the integration, and when the endpoint changed since
     ``credentials``: the call still sends to the old one."""
     with get_session_with_current_tenant() as db_session:
         integration = get_integration_by_id(credentials.integration_id, db_session)
-        if integration is None:
-            return ConnectionProblem(
-                code=ConnectionState.NOT_SET_UP,
-                reason="The integration is no longer available.",
-            )
         acting_user = (
             fetch_user_by_id(db_session, acting_user_id)
             if acting_user_id is not None
             else None
         )
+        if integration is None or not user_can_use_integration(
+            db_session,
+            integration.id,
+            acting_user.id if acting_user is not None else None,
+        ):
+            return ConnectionProblem(
+                code=ConnectionState.NOT_SET_UP,
+                reason="The integration is no longer available.",
+            )
         fresh = resolve_call_credentials(integration, acting_user, db_session)
     if (
         not isinstance(fresh, ConnectionProblem)

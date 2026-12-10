@@ -2,7 +2,17 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, and_, delete, func, select, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    delete,
+    func,
+    not_,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from onyx.db.enums import (
@@ -33,7 +43,7 @@ from onyx.db.utils import UnsetType, is_set
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.connection_models import read_oauth_client
-from onyx.integrations.models import IntegrationActionSpec
+from onyx.integrations.models import MCP_PRODUCT_SEPARATOR, IntegrationActionSpec
 from onyx.tools.tool_implementations.api_app.openapi_parsing import (
     inline_path_parameters,
     openapi_to_url,
@@ -50,15 +60,34 @@ def list_integrations(db_session: Session) -> list[Integration]:
     return list(db_session.scalars(select(Integration).order_by(Integration.id)).all())
 
 
-def list_mcp_app_integrations(db_session: Session) -> list[Integration]:
-    """The integrations of catalog MCP apps, by id."""
+def list_mcp_app_integrations(
+    db_session: Session, mcp_app: str | None = None
+) -> list[Integration]:
+    """The integrations of catalog MCP apps, or of the app ``mcp_app``, by id."""
     return list(
         db_session.scalars(
             select(Integration)
-            .where(Integration.mcp_app.is_not(None))
+            .where(
+                Integration.mcp_app.is_not(None)
+                if mcp_app is None
+                else Integration.mcp_app == mcp_app
+            )
             .order_by(Integration.id)
         ).all()
     )
+
+
+def loaded_mcp_server_ids(integration_id: int, db_session: Session) -> set[int]:
+    """The MCP servers of the integration that have actions."""
+    return {
+        server_id
+        for server_id in db_session.scalars(
+            select(IntegrationAction.mcp_server_id)
+            .where(IntegrationAction.integration_id == integration_id)
+            .distinct()
+        )
+        if server_id is not None
+    }
 
 
 def get_integration_of_mcp_server(
@@ -509,10 +538,27 @@ def replace_integration_actions__no_commit(
         if source is IntegrationActionSource.MCP:
             # Also the policies that a failed MCP sync kept without their
             # actions. Other sources keep policies without actions on purpose,
-            # such as the other-request action of a REST app.
+            # such as the other-request action of a REST app. A product that
+            # is off lists no tools, and its policies apply again when it
+            # comes back on.
+            products_off = db_session.scalars(
+                select(MCPServer.product_key).where(
+                    MCPServer.integration_id == integration_id,
+                    MCPServer.enabled.is_(False),
+                    MCPServer.product_key.is_not(None),
+                )
+            ).all()
             removed = and_(
                 IntegrationActionPolicy.action != "",
                 IntegrationActionPolicy.action.not_in(kept_keys),
+                *(
+                    not_(
+                        IntegrationActionPolicy.action.startswith(
+                            f"{product}{MCP_PRODUCT_SEPARATOR}", autoescape=True
+                        )
+                    )
+                    for product in products_off
+                ),
             )
         db_session.execute(
             delete(IntegrationActionPolicy)

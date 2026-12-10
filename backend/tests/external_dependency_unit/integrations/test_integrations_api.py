@@ -8,7 +8,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx2 import ConnectError, HTTPStatusError, Request, Response
@@ -84,6 +84,7 @@ from onyx.integrations.service import check_chat_can_use, load_unloaded_mcp_acti
 from onyx.server.features.integrations import admin_api, api
 from onyx.server.features.integrations.models import (
     ActionGrantsUpdate,
+    AdminIntegrationDetail,
     ConnectionFieldsRequest,
     CredentialField,
     GraphQLConfigInput,
@@ -1174,6 +1175,33 @@ def test_install_setting_is_locked_until_setup_is_finished(
         admin_api.get_integration_admin(detail.id, admin, db_session).state
         is IntegrationAvailability.REQUIRED
     )
+
+
+def test_access_can_be_taken_away_while_setup_is_not_finished(
+    db_session: Session, admin: User, member: User, created: Created
+) -> None:
+    detail = admin_api.create_integration(_openapi_create(), admin, db_session)
+    created.add(detail.id)
+    admin_api.save_organization_connection(
+        detail.id, ConnectionFieldsRequest(fields={"api_key": "k"}), admin, db_session
+    )
+
+    def give(user_ids: list[UUID]) -> AdminIntegrationDetail:
+        return admin_api.set_integration_availability(
+            detail.id,
+            IntegrationAvailabilityUpdate(
+                state=IntegrationAvailability.OFF, user_ids=user_ids
+            ),
+            admin,
+            db_session,
+        )
+
+    give([admin.id, member.id])
+    admin_api.delete_organization_connection(detail.id, admin, db_session)
+
+    assert [grant.user_id for grant in give([member.id]).user_grants] == [member.id]
+    with pytest.raises(OnyxError):
+        give([member.id, admin.id])
 
 
 def test_organization_connection_put_and_delete(

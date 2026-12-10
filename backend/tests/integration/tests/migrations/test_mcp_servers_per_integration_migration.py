@@ -21,6 +21,7 @@ from onyx.configs.app_configs import (
     POSTGRES_USER,
 )
 from onyx.db.engine.sql_engine import SYNC_DB_API, build_connection_string
+from onyx.db.enums import PluginInstallationPolicy
 from onyx.db.integration_access import load_user_integration_states
 from onyx.db.models import User
 from onyx.error_handling.exceptions import OnyxError
@@ -461,14 +462,23 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
                 {"id": turned_off, "by_admin": by_admin},
             )
             conn.execute(
-                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+                text("DELETE FROM user_group WHERE id IN (:a, :b)"),
+                {"a": group_id, "b": share_group_id},
+            )
+            conn.execute(
+                text('DELETE FROM "user" WHERE id IN :ids').bindparams(
+                    bindparam("ids", expanding=True)
+                ),
+                {"ids": [owner, shared, admin]},
             )
 
 
 def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> None:
     suffix = uuid4().hex[:8]
     with engine.begin() as conn:
-        owner, shared = (_insert_user(conn, tag) for tag in ("owner", "shared"))
+        owner, shared, group_member = (
+            _insert_user(conn, tag) for tag in ("owner", "shared", "group-member")
+        )
         private = _insert_integration(conn, f"private-{suffix}", "NOT_AVAILABLE")
         with_shares = _insert_integration(conn, f"shares-{suffix}", "NOT_AVAILABLE")
         available = _insert_integration(conn, f"available-{suffix}", "AVAILABLE")
@@ -500,12 +510,21 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
             ),
             {"name": f"shares-group-{suffix}"},
         ).scalar_one()
+        # A group share with no setting gave the company setting, also Required.
+        for shared_with_group in (with_shares, required):
+            conn.execute(
+                text(
+                    "INSERT INTO integration__user_group (integration_id, "
+                    "user_group_id, permission) VALUES (:id, :group_id, 'VIEWER')"
+                ),
+                {"id": shared_with_group, "group_id": group_id},
+            )
         conn.execute(
             text(
-                "INSERT INTO integration__user_group (integration_id, user_group_id, "
-                "permission) VALUES (:id, :group_id, 'VIEWER')"
+                "INSERT INTO user__user_group (user_group_id, user_id, is_curator) "
+                "VALUES (:group_id, :user_id, false)"
             ),
-            {"id": with_shares, "group_id": group_id},
+            {"group_id": group_id, "user_id": group_member},
         )
         # The owner's only group gives Off for the Available integration.
         off_group = conn.execute(
@@ -575,6 +594,16 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
                 available: "AVAILABLE",
                 required: "REQUIRED",
             }
+        with Session(engine) as session:
+            assert {
+                state.integration_id: state.installation_policy
+                for state in load_user_integration_states(
+                    [group_member], session, [with_shares, required]
+                )
+            } == {
+                with_shares: PluginInstallationPolicy.AVAILABLE,
+                required: PluginInstallationPolicy.REQUIRED,
+            }
     finally:
         with engine.begin() as conn:
             conn.execute(
@@ -584,8 +613,8 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
                 {"ids": ids},
             )
             conn.execute(
-                text("DELETE FROM user__user_group WHERE user_group_id = :id"),
-                {"id": off_group},
+                text("DELETE FROM user__user_group WHERE user_group_id IN (:a, :b)"),
+                {"a": group_id, "b": off_group},
             )
             conn.execute(
                 text("DELETE FROM user_group WHERE id IN (:a, :b)"),
@@ -595,5 +624,5 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
                 text('DELETE FROM "user" WHERE id IN :ids').bindparams(
                     bindparam("ids", expanding=True)
                 ),
-                {"ids": [owner, shared]},
+                {"ids": [owner, shared, group_member]},
             )

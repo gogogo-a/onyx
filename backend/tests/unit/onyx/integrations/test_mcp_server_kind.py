@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import httpx2
 import pytest
 from mcp.types import CallToolResult, ToolAnnotations
 from mcp.types import Tool as MCPLibTool
@@ -14,6 +15,7 @@ from onyx.agents.tools import ToolInvocation
 from onyx.db.enums import (
     IntegrationActionPolicyValue,
     IntegrationActionSource,
+    IntegrationAuthMethod,
     IntegrationAuthMode,
     IntegrationKind,
     MCPAuthenticationType,
@@ -212,6 +214,89 @@ def test_a_tool_listing_that_needs_more_scope_says_so(
         mcp_kind.fetch_mcp_actions(integration, None, DB)
     assert error.value.error_code is OnyxErrorCode.CREDENTIAL_INVALID
     mark.assert_not_called()
+
+
+@pytest.mark.parametrize("other_accepts", [True, False])
+def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
+    monkeypatch: pytest.MonkeyPatch,
+    integration: Integration,
+    server: MCPServer,
+    other_accepts: bool,
+) -> None:
+    other = MCPServer(
+        id=4,
+        integration_id=7,
+        enabled=True,
+        name="other",
+        server_url="https://mcp.example.com/other/mcp",
+        auth_type=MCPAuthenticationType.NONE,
+        transport=None,
+        sends_chat_file_ids=False,
+    )
+    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [server, other])
+    credentials = CallCredentials(
+        integration_id=integration.id,
+        auth_method=IntegrationAuthMethod.API_KEY,
+        connection_id=1,
+        connection_user_id=None,
+        headers={"Authorization": "Bearer key"},
+    )
+    monkeypatch.setattr(
+        mcp_kind, "resolve_call_credentials", lambda *_a, **_k: credentials
+    )
+    monkeypatch.setattr(mcp_kind, "mcp_oauth_server", lambda *_a, **_k: None)
+
+    def discover(url: str, *_args: Any, **_kwargs: Any) -> MCPToolListing:
+        if url == other.server_url and other_accepts:
+            return MCPToolListing(
+                tools=[MCPLibTool(name="list", input_schema={})], instructions=None
+            )
+        raise httpx2.HTTPStatusError(
+            "unauthorized",
+            request=httpx2.Request("POST", url),
+            response=httpx2.Response(401),
+        )
+
+    monkeypatch.setattr(mcp_kind, "discover_mcp_tools", discover)
+    mark = MagicMock()
+    monkeypatch.setattr(mcp_kind, "mark_credential_rejected", mark)
+
+    if other_accepts:
+        listing = mcp_kind.fetch_mcp_actions(integration, None, DB)
+        assert listing.failed_server_ids == [server.id]
+        mark.assert_not_called()
+    else:
+        with pytest.raises(OnyxError):
+            mcp_kind.fetch_mcp_actions(integration, None, DB)
+        mark.assert_called_with(credentials, rejected_token_fingerprint=None)
+
+
+def test_match_tools_call_names_the_action_of_the_server_that_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+    integration: Integration,
+    server: MCPServer,
+) -> None:
+    """A server that is off can share the URL of one that is on."""
+    off = MCPServer(
+        id=2,
+        integration_id=7,
+        enabled=False,
+        name="off",
+        server_url=SERVER_URL,
+        auth_type=MCPAuthenticationType.NONE,
+        transport=None,
+        sends_chat_file_ids=False,
+        product_key="gmail",
+    )
+    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [off, server])
+    _actions(monkeypatch, [])
+
+    matched = McpServerKindHandler().match_request(
+        integration, TARGET, _request(_rpc("tools/call", name="search")), DB
+    )
+
+    assert matched is not None
+    assert [m.action_key for m in matched.actions] == ["search"]
 
 
 def test_match_tools_call_uses_action_defaults(

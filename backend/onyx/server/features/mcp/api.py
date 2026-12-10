@@ -256,8 +256,9 @@ def _apply_access(
     user_ids: list[UUID] | None,
     db_session: Session,
 ) -> None:
-    """Public is Available to the organization, with no user grants. Private
-    is Off, with the groups and the users as the ones it is given to.
+    """Public is Available to the organization; a private server that turns
+    public loses its user grants. Private is Off, with the groups and the
+    users as the ones it is given to.
     ``group_ids`` and ``user_ids`` are the full sets; ``None`` keeps them.
     The caller locked the integration and checked that the user manages
     it."""
@@ -295,7 +296,7 @@ def _apply_access(
                 if group_ids is not None and not public
                 else []
             ),
-            user_ids=[] if public else user_ids,
+            user_ids=user_ids if not public else None if was_public else [],
         ),
         db_session,
     )

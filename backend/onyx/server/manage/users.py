@@ -20,6 +20,7 @@ from onyx.auth.invited_users import (
     write_invited_users,
 )
 from onyx.auth.permissions import (
+    RESOURCE_GRANTING_PERMISSIONS,
     get_effective_permissions,
     has_global_permission,
     has_permission,
@@ -953,6 +954,14 @@ def list_all_users_basic_info(
     """``manageable_for``: only the users the caller can give a resource to
     with that permission. A scoped manager gets itself and the members of the
     groups it manages, and a user without the permission gets none."""
+    if (
+        manageable_for is not None
+        and manageable_for not in RESOURCE_GRANTING_PERMISSIONS
+    ):
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT,
+            "manageable_for must be a permission that gives resources.",
+        )
     authority = None if manageable_for is None else has_permission(user, manageable_for)
     if authority is PermissionAuthority.NONE:
         return []

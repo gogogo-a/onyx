@@ -190,6 +190,9 @@ def prepare_mcp_actions_fetch(
         actions: list[IntegrationActionSpec] = []
         listings: list[MCPToolListing] = []
         failed_server_ids: list[int] = []
+        # The servers share one credential: one that accepts it shows that a
+        # refusal by another is not about the credential.
+        refusals: list[str | None] = []
         for endpoint, result in zip(endpoints, results, strict=True):
             if not isinstance(result, Exception):
                 actions.extend(mcp_action_specs(result.tools, endpoint))
@@ -207,15 +210,13 @@ def prepare_mcp_actions_fetch(
                 if isinstance(result, MCPReauthenticationRequired)
                 else None
             )
-            if (
-                reject_credentials
-                and credentials is not None
-                and not isinstance(result, MCPInsufficientScope)
-                and (
-                    rejected_token_fingerprint is not None
-                    or has_unauthorized_response(result)
-                )
+            if not isinstance(result, MCPInsufficientScope) and (
+                rejected_token_fingerprint is not None
+                or has_unauthorized_response(result)
             ):
+                refusals.append(rejected_token_fingerprint)
+        if reject_credentials and credentials is not None and not listings:
+            for rejected_token_fingerprint in refusals:
                 mark_credential_rejected(
                     credentials, rejected_token_fingerprint=rejected_token_fingerprint
                 )
@@ -477,7 +478,7 @@ class McpServerKindHandler(IntegrationKindHandler):
                 endpoint
                 for endpoint in load_mcp_server_config(
                     integration, db_session
-                ).endpoints
+                ).enabled_endpoints
                 if parse_target(integration.id, endpoint.url) == target.endpoint
             ),
             None,

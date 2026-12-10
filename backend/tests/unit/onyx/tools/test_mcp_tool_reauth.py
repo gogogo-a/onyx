@@ -359,4 +359,8 @@ def test_only_an_oauth_sign_in_reads_a_tool_error_as_a_missing_scope(
     assert response.is_error
     assert step_up.called is scope_error
     assert ("does not allow" in response.text) is scope_error
-    assert (text in response.text) is not scope_error
+    # The server's own result stays, so a program receives its CallToolResult.
+    assert text in response.text
+    assert isinstance(response.details, CustomToolCallSummary)
+    assert response.details.call_result is not None
+    assert response.details.call_result["isError"] is True

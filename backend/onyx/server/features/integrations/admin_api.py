@@ -7,8 +7,13 @@ from sqlalchemy.orm import Session
 from onyx.auth.permissions import require_permission
 from onyx.db.engine.sql_engine import get_session
 from onyx.db.enums import Permission
+from onyx.db.integration_access import (
+    load_integration_group_settings,
+    load_integration_user_grants,
+)
 from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import Integration, User
+from onyx.db.plugin_access import policy_rank
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.access import set_availability__no_commit
@@ -40,6 +45,7 @@ from onyx.integrations.service import (
     update_integration__no_commit,
 )
 from onyx.server.features.integrations.models import (
+    POLICY_OF_AVAILABILITY,
     AdminIntegration,
     AdminIntegrationDetail,
     ConnectionFieldsRequest,
@@ -47,7 +53,6 @@ from onyx.server.features.integrations.models import (
     GraphQLIntrospectRequest,
     IntegrationActionsResponse,
     IntegrationActionsUpdate,
-    IntegrationAvailability,
     IntegrationAvailabilityUpdate,
     IntegrationCreate,
     IntegrationUpdate,
@@ -181,10 +186,31 @@ def set_integration_availability(
     integration = get_manageable_integration(
         user, integration_id, db_session, lock=True
     )
+    # Only a change that gives more access than now waits for the setup. A
+    # group with no setting of its own has the company setting.
+    policy = POLICY_OF_AVAILABILITY[request.state]
+    group_policies = {
+        setting.group_id: setting.installation_policy
+        for setting in load_integration_group_settings(integration.id, db_session)
+    }
     if (
-        request.state is not IntegrationAvailability.OFF
-        or request.group_settings
-        or request.user_ids
+        policy_rank(policy) > policy_rank(integration.installation_policy)
+        or any(
+            policy_rank(
+                POLICY_OF_AVAILABILITY[setting.state]
+                if setting.state is not None
+                else policy
+            )
+            > policy_rank(
+                group_policies.get(setting.group_id, integration.installation_policy)
+            )
+            for setting in request.group_settings
+        )
+        or set(request.user_ids or ())
+        - {
+            grant.user_id
+            for grant in load_integration_user_grants(integration.id, db_session)
+        }
     ):
         _refuse_while_needs_setup(integration, db_session)
     set_availability__no_commit(user, integration, request, db_session)

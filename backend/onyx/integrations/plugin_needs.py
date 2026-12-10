@@ -96,10 +96,13 @@ def need_views(
     for need in needs:
         need = _checked_need(need)
         # Several integrations can share a server URL; the need uses the one
-        # that is closest to usable.
+        # that is closest to usable: on, else with a ready sign-in.
         match = min(
             _url_matches(need, by_url),
-            key=lambda integration: _STATE_RANK[integration.access.state],
+            key=lambda integration: (
+                _STATE_RANK[integration.access.state],
+                integration.status.state is not ConnectionState.CONNECTED,
+            ),
             default=None,
         )
         if not need.supported:

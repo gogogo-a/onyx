@@ -51,6 +51,7 @@ from onyx.db.integration import (
     list_mcp_app_integrations,
     list_mcp_servers,
     list_mcp_servers_by_integration,
+    loaded_mcp_server_ids,
     lock_integration,
     lock_integration__no_commit,
     rename_kind_row__no_commit,
@@ -146,6 +147,7 @@ from onyx.integrations.mcp_apps import (
     MCP_APPS,
     McpApp,
     load_mcp_server_config,
+    on_catalog_host,
     onyx_client,
     product_allowed,
     uses_onyx_client,
@@ -1101,19 +1103,6 @@ def _mcp_target(
     )
 
 
-def _has_endpoint_without_actions(
-    integration: Integration, db_session: Session
-) -> bool:
-    config = load_mcp_server_config(integration, db_session)
-    loaded = {
-        action.mcp_server_id
-        for action in list_integration_actions(integration.id, db_session)
-    }
-    return any(
-        endpoint.mcp_server_id not in loaded for endpoint in config.enabled_endpoints
-    )
-
-
 @contextmanager
 def _reaching(name: str, *, log_traceback: bool = True) -> Iterator[None]:
     """An error that is not an ``OnyxError`` becomes a 502, except a 429
@@ -1232,10 +1221,13 @@ def _discover_and_sync(
     sync_integration_actions__no_commit(integration, db_session)
 
 
-def _mcp_app_or_400(key: str) -> McpApp:
+def _new_mcp_app(key: str, db_session: Session) -> McpApp:
+    """The catalog app of a new integration. An app is set up once."""
     app = MCP_APPS.get(key)
     if app is None:
         raise OnyxError(OnyxErrorCode.INVALID_INPUT, f"Unknown MCP app '{key}'.")
+    if list_mcp_app_integrations(db_session, key):
+        raise OnyxError(OnyxErrorCode.CONFLICT, f"{app.name} is already set up.")
     return app
 
 
@@ -1287,8 +1279,8 @@ def _plan_mcp_servers(
     product that the request leaves out keeps its row. A row of a product
     that the catalog no longer has stays, so the admin can turn it off. With
     Onyx's own client (no ``client_id`` of the integration's own), a
-    product stays on the catalog's host and can be on only when
-    ``product_allowed``."""
+    product that is on stays at the catalog's scheme and host and can be on
+    only when ``product_allowed``."""
     if app is None:
         if config.server_url is None:
             raise OnyxError(OnyxErrorCode.INVALID_INPUT, "Send a server URL.")
@@ -1338,9 +1330,7 @@ def _plan_mcp_servers(
             row.server_url if row is not None else product.url if product else ""
         )
         validate_mcp_url(url, "url", require_https=False)
-        if onyx and (
-            product is None or urlparse(url).hostname != urlparse(product.url).hostname
-        ):
+        if onyx and enabled and not on_catalog_host(product, url):
             raise OnyxError(
                 OnyxErrorCode.INVALID_INPUT,
                 f"Onyx's {app.name} client signs in only to the catalog's "
@@ -1455,7 +1445,7 @@ def create_integration__no_commit(
         None if request.auth_mode is IntegrationAuthMode.NONE else request.auth_method
     )
     mcp_app = (
-        _mcp_app_or_400(config.mcp_app)
+        _new_mcp_app(config.mcp_app, db_session)
         if isinstance(config, McpServerConfigInput) and config.mcp_app is not None
         else None
     )
@@ -1657,8 +1647,6 @@ def _apply_config(
             )
         servers = list_mcp_servers(integration.id, db_session)
         app = MCP_APPS.get(config.mcp_app) if config.mcp_app is not None else None
-        if app is not None and oauth_client is not None:
-            _app_oauth_client(app, integration.auth_method, oauth_client)
         stored_client = get_oauth_client(db_session, integration.id)
         plans = _plan_mcp_servers(
             config,
@@ -1810,6 +1798,13 @@ def update_integration__no_commit(
     header_template = _updated_header_template(integration, request, auth_method)
     if "header_template" in fields:
         _check_template_fits(auth_method, header_template)
+    app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
+    if app is not None and fields & _SIGN_IN_FIELDS:
+        _app_oauth_client(
+            app,
+            auth_method,
+            request.oauth_client if "oauth_client" in fields else None,
+        )
     if auth_method is not integration.auth_method or fields & {
         "config",
         "header_template",
@@ -1856,7 +1851,17 @@ def update_integration__no_commit(
     config = request.config if "config" in fields else None
     if config is None and integration.mcp_app is not None and "oauth_client" in fields:
         # A new client checks the products and URLs that it can serve.
-        config = McpServerConfigInput(mcp_app=integration.mcp_app)
+        config = McpServerConfigInput(
+            mcp_app=integration.mcp_app,
+            transport=next(
+                (
+                    server.transport
+                    for server in list_mcp_servers(integration.id, db_session)
+                    if server.transport is not None
+                ),
+                MCPTransport.STREAMABLE_HTTP,
+            ),
+        )
     needs_sync = (
         _apply_config(integration, shape, config, request.oauth_client, db_session)
         if config is not None
@@ -2486,10 +2491,14 @@ def admin_detail(
             )
             for setting in load_integration_group_settings(integration.id, db_session)
         ],
-        user_grants=[
-            IntegrationUserGrantView(user_id=grant.user_id, email=grant.email)
-            for grant in load_integration_user_grants(integration.id, db_session)
-        ],
+        user_grants=(
+            [
+                IntegrationUserGrantView(user_id=grant.user_id, email=grant.email)
+                for grant in load_integration_user_grants(integration.id, db_session)
+            ]
+            if view.can_manage
+            else []
+        ),
         access_scope=availability_scope(user, db_session),
         extra_server_urls=list(integration.extra_server_urls),
     )
@@ -2667,15 +2676,22 @@ def _refresh_mcp_actions(integration_id: int, token: str) -> None:
 def load_unloaded_mcp_actions(
     integration_id: int, user: User, db_session: Session
 ) -> None:
-    """Load the actions of an MCP server when one of its endpoints has none,
+    """Load the actions of the MCP servers of an integration that have none,
     with the sign-in that `user` just saved, so the chat that asked to
-    connect gets its tools. A server that does not answer keeps what it has
+    connect gets its tools. A server with actions keeps them: only an admin
+    refresh replaces them. A server that does not answer keeps what it has
     until a refresh."""
     integration = get_integration_by_id(integration_id, db_session)
     if (
         integration is None
         or integration.kind is not IntegrationKind.MCP
-        or not _has_endpoint_without_actions(integration, db_session)
+        or {
+            endpoint.mcp_server_id
+            for endpoint in load_mcp_server_config(
+                integration, db_session
+            ).enabled_endpoints
+        }
+        <= loaded_mcp_server_ids(integration_id, db_session)
     ):
         return
     target = _mcp_target(integration_id, db_session)
@@ -2693,18 +2709,18 @@ def load_unloaded_mcp_actions(
     # Discovery ran before the lock. Under it, another sign-in that loaded
     # the actions meanwhile, or a changed server, keeps what is stored.
     lock_integration__no_commit(integration_id, db_session)
-    if _mcp_target(integration_id, db_session) == target and (
-        _has_endpoint_without_actions(integration, db_session)
-    ):
-        # A member's server can list fewer tools than the admin's, so the
-        # admin policies of the missing ones stay.
+    if _mcp_target(integration_id, db_session) == target:
+        # A member's server can list fewer tools than the admin's, so only
+        # the servers with no actions take this listing, and the admin
+        # policies of the missing tools stay.
+        loaded = loaded_mcp_server_ids(integration_id, db_session)
         replace_integration_actions__no_commit(
             integration_id,
             IntegrationActionSource.MCP,
-            listing.actions,
+            [spec for spec in listing.actions if spec.mcp_server_id not in loaded],
             db_session,
             keep_policies=True,
-            keep_mcp_server_ids=listing.failed_server_ids,
+            keep_mcp_server_ids=[*listing.failed_server_ids, *loaded],
         )
     db_session.commit()
 

@@ -188,7 +188,7 @@ with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
 stored: an app's OAuth client row with no client ID uses it
 (`mcp_apps.uses_onyx_client`), and `IntegrationTokenStorage` reads it from the
 deployment at each use, only while each row that is on is a catalog product at
-the catalog's host (`mcp_apps.on_catalog_hosts`). With it, a product is on
+the catalog's scheme and host (`mcp_apps.on_catalog_hosts`). With it, a product is on
 only when `mcp_apps.product_allowed`, and the sign-in fails before the secret
 leaves when the authorization server is not the catalog's.
 
@@ -382,7 +382,8 @@ it.
   sign-in gives 400). Disconnect (`DELETE /integrations/{id}/connection`)
   turns it off and deletes the user's connection of an individual sign-in.
   `PATCH /tool/{id}/preferences` uses the same path. A Required integration
-  cannot go off.
+  cannot go off. Disconnect of a Required integration with an individual
+  sign-in deletes only the user's sign-in, and the integration stays on.
 - Off is the company setting NOT_AVAILABLE: only the granted users and the
   groups whose own setting is not off keep the integration. No other switch
   turns an integration off. Members share nothing.
@@ -554,8 +555,8 @@ because they are the user's only way to make an agent's Allow stricter again.
   `PUT /admin/integrations/{id}/availability` sets who gets the integration
   in one write: `state` off, available or required is the company setting,
   `group_settings` changes groups with the same values, and `user_ids`
-  replaces the users it is given to. Only off is allowed while the setup is
-  not done. An organization-wide action manager changes each part; a scoped
+  replaces the users it is given to. While the setup is not done, it refuses
+  only a change that gives more access than now. An organization-wide action manager changes each part; a scoped
   manager (`integrations/access.py:availability_scope`, sent as
   `access_scope` on the admin detail) keeps the company setting and changes
   only the groups that it manages and the grants of their members. It
@@ -1574,9 +1575,9 @@ Chat: see [[plugins#openapi-enabled-default-chat-only]].
   pre-registered client and two products; point the app's product URLs at it
   (the script's docstring says how).
 - `investigate-missing-mcp-tools` **Investigate "my MCP tools are missing in chat".** In order: the server
-  must be on (`mcp_server.enabled`), its integration
-  (`mcp_server.integration_id`) must have `enabled` true, and each action must
-  name the server in `integration_action.mcp_server_id`;
+  must be on (`mcp_server.enabled`) and belong to the integration
+  (`mcp_server.integration_id`), and each action must name the server in
+  `integration_action.mcp_server_id`;
   the agent must link it (`persona__integration`) and
   the user must have access to the integration, or on the default assistant
   the integration must be on for the user

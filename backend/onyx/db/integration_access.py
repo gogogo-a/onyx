@@ -182,10 +182,22 @@ def accessible_integration_ids(user_id: UUID) -> Select[tuple[int]]:
 
 
 def user_can_use_integration(
-    db_session: Session, integration_id: int, user_id: UUID
+    db_session: Session, integration_id: int, user_id: UUID | None
 ) -> bool:
     """True when the user has access to the integration, also when the user
-    or an admin turned it off."""
+    or an admin turned it off. A caller with no user (None) has access only
+    when the company setting is above Off."""
+    if user_id is None:
+        return (
+            db_session.scalar(
+                select(Integration.id).where(
+                    Integration.id == integration_id,
+                    Integration.installation_policy
+                    != PluginInstallationPolicy.NOT_AVAILABLE,
+                )
+            )
+            is not None
+        )
     pairs = _user_integration_pairs(User.__table__.c.id == user_id, [integration_id])
     return db_session.scalar(select(pairs.c.integration_id).limit(1)) is not None
 
