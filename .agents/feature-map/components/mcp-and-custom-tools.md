@@ -405,7 +405,22 @@ it.
   company setting (`IntegrationAvailability`: off, available or required),
   and `setup_reason` with `message`: what the setup needs, None when it is
   done (`integrations/service.py:_admin_state`). `_setup_problem` is the one check
-  of a setup that only an admin can fix, for both.
+  of a setup that only an admin can fix, for both. The web maps each state and
+  reason code to one sentence in
+  `web/src/sections/integrations/integrationLabels.ts:useIntegrationStateCopy`
+  ([[plugins]]).
+- The need views that users see (plugin pages, the install modal, upload and
+  marketplace previews) come from
+  `integrations/plugin_needs.py:app_need_views`: one view for each
+  integration that serves needs, named after it, and one for each app of the
+  catalog that no integration serves yet (`PluginNeedView.mcp_app`). Each view
+  carries the viewer's member state, its `reason` and `can_set_up`: a need
+  that no app serves is Not available (`not_set_up`, or `not_supported` for
+  a server Onyx cannot run), and a need on a product that is off in its
+  integration joins that integration's view with `product_off`
+  (`MemberIntegration.off_server_urls`, for matching only). Hooks and
+  `requested_servers` keep one view for each need (`need_views`), because
+  they map each server name of a plugin.
 - Migration `730bce2814a0` fills the access tables, `persona__integration`,
   `scheduled_task__integration` and `disabled_integration_ids` from the
   released tables. For a private MCP server selected in default Chat, it keeps
@@ -1481,9 +1496,6 @@ Chat: see [[plugins#openapi-enabled-default-chat-only]].
   let a bot run it.
 - An MCP server or OpenAPI tool made through the admin MCP or tool routes has
   no integration, so chat offers none of its actions.
-- The web client still reads the earlier member states (`on`, `turn_on`,
-  `sign_in`, `no_access`, `turned_off`), `needs_setup` and `setup_reason`,
-  until the setup page layer changes it.
 - A tool that needs a scope that no server publishes fails with a "not
   allowed" error: discovery owns the scopes, and Onyx stores none for each
   server.

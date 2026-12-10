@@ -18,27 +18,28 @@ import { errorHandlingFetcher } from "@/lib/fetcher";
 import useShareableGroups from "@/hooks/useShareableGroups";
 import useShareableUsers from "@/hooks/useShareableUsers";
 import {
-  setIntegrationGroupSettings,
-  setIntegrationInstallationPolicy,
+  setIntegrationAvailability,
   updateIntegrationShares,
 } from "@/lib/integrations/svc";
 import type {
   AdminIntegrationDetail,
+  InstallationPolicy,
+  IntegrationAvailability,
   IntegrationSharesView,
   MemberIntegration,
 } from "@/lib/integrations/types";
 import { usePermissionAuthority } from "@/lib/permissions/hooks";
-import {
-  INHERIT,
-  INSTALLATION_POLICIES,
-} from "@/lib/skills/installationPolicy";
+import { INHERIT } from "@/lib/skills/installationPolicy";
 import {
   groupAccessRows,
   groupSettingChanges,
   type GroupSettingRow,
 } from "@/lib/skills/sharing";
 import { Permission } from "@/lib/types";
-import { useIntegrationPolicyOptions } from "@/sections/integrations/IntegrationInstallSetting";
+import {
+  AVAILABILITIES,
+  useIntegrationPolicyOptions,
+} from "@/sections/integrations/IntegrationAccessSetting";
 import SkillGroupAccess from "@/sections/modals/skills/SkillGroupAccess";
 import { SWR_KEYS } from "@/lib/swr-keys";
 import {
@@ -55,13 +56,25 @@ interface ShareDraft {
   groups: GroupShare[];
 }
 
+// The group rows reuse the skill sharing rows, which hold install settings.
+const POLICY_OF = {
+  off: "NOT_AVAILABLE",
+  available: "AVAILABLE",
+  required: "REQUIRED",
+} as const satisfies Record<IntegrationAvailability, InstallationPolicy>;
+const AVAILABILITY_OF = {
+  NOT_AVAILABLE: "off",
+  AVAILABLE: "available",
+  REQUIRED: "required",
+} as const satisfies Record<InstallationPolicy, IntegrationAvailability>;
+
 export interface ShareIntegrationModalProps {
   integration: Pick<MemberIntegration, "id" | "name" | "auth_mode">;
   /** On the admin page: the install setting and the group settings, which
    * only an organization-wide action manager changes. */
   organization?: Pick<
     AdminIntegrationDetail,
-    "installation_policy" | "needs_setup" | "group_settings" | "group_shares"
+    "state" | "setup_reason" | "group_settings" | "group_shares"
   >;
   onClose: () => void;
   onSaved: () => void;
@@ -78,28 +91,26 @@ export default function ShareIntegrationModal({
   onSaved,
 }: ShareIntegrationModalProps) {
   const t = useTranslations("integrations.share");
-  const installation = useTranslations("admin.integrations.installation");
+  const installation = useTranslations("admin.integrations.access");
   const shareCopy = useTranslations("skills.modals.share");
   const { mutate: mutateKey } = useSWRConfig();
   const { isGlobalHolder } = usePermissionAuthority(Permission.MANAGE_ACTIONS);
   const policyOptions = useIntegrationPolicyOptions();
   const managesOrganization = organization !== undefined && isGlobalHolder;
   // Only a private integration has shares.
-  const isPrivate =
-    organization === undefined ||
-    organization.installation_policy === "NOT_AVAILABLE";
+  const isPrivate = organization === undefined || organization.state === "off";
   const { data, error, mutate } = useSWR<IntegrationSharesView, Error>(
     isPrivate ? SWR_KEYS.integrationAccess(integration.id) : null,
     errorHandlingFetcher
   );
-  const storedPolicy = organization?.installation_policy ?? null;
+  const storedPolicy = organization?.state ?? null;
   const [policy, setPolicy] = useState(storedPolicy);
   const storedGroups: GroupSettingRow[] = (
     organization?.group_settings ?? []
   ).map((setting) => ({
     group_id: setting.group_id,
     group_name: setting.group_name,
-    choice: setting.installation_policy,
+    choice: POLICY_OF[setting.state],
   }));
   const [groupDraft, setGroupDraft] = useState<GroupSettingRow[] | null>(null);
   const groupRows = groupDraft ?? storedGroups;
@@ -164,11 +175,27 @@ export default function ShareIntegrationModal({
       }
       if (managesOrganization) {
         // Shares go first: only a private integration takes them.
-        if (policy !== storedPolicy && policy !== null)
-          await setIntegrationInstallationPolicy(integration.id, policy);
-        const changes = groupSettingChanges(storedGroups, groupRows);
-        if (changes.length > 0)
-          await setIntegrationGroupSettings(integration.id, changes);
+        // The group rows hold the skill sharing choices, which map to the
+        // integration's; Default never shows for an integration.
+        const changes = groupSettingChanges(storedGroups, groupRows).flatMap(
+          (change) =>
+            change.installation_policy === "DEFAULT"
+              ? []
+              : [
+                  {
+                    group_id: change.group_id,
+                    state:
+                      change.installation_policy === null
+                        ? null
+                        : AVAILABILITY_OF[change.installation_policy],
+                  },
+                ]
+        );
+        if ((policy !== storedPolicy || changes.length > 0) && policy !== null)
+          await setIntegrationAvailability(integration.id, {
+            state: policy,
+            group_settings: changes,
+          });
       }
       toast.success(t("saved", { name: integration.name }));
       onSaved();
@@ -185,7 +212,8 @@ export default function ShareIntegrationModal({
     }
   }
 
-  const settingsLocked = busy || (organization?.needs_setup ?? false);
+  const needsSetup = (organization?.setup_reason ?? null) !== null;
+  const settingsLocked = busy || needsSetup;
 
   return (
     <Modal open onOpenChange={(open) => !open && !busy && onClose()}>
@@ -273,7 +301,7 @@ export default function ShareIntegrationModal({
                 font="main-ui-action"
                 title={installation("title")}
                 description={
-                  organization.needs_setup
+                  needsSetup
                     ? installation("needsSetup")
                     : installation("description")
                 }
@@ -284,18 +312,13 @@ export default function ShareIntegrationModal({
                       placeholder={installation("select", {
                         name: integration.name,
                       })}
-                      value={
-                        organization.needs_setup
-                          ? "NOT_AVAILABLE"
-                          : (policy ?? "")
-                      }
+                      value={needsSetup ? "off" : (policy ?? "")}
                       disabled={settingsLocked}
                       options={policyOptions}
                       onValueChange={(picked) =>
                         setPolicy(
-                          INSTALLATION_POLICIES.find(
-                            (option) => option === picked
-                          ) ?? policy
+                          AVAILABILITIES.find((option) => option === picked) ??
+                            policy
                         )
                       }
                     />
@@ -304,7 +327,7 @@ export default function ShareIntegrationModal({
               />
               <SkillGroupAccess
                 rows={groupAccess}
-                company={policy}
+                company={policy === null ? null : POLICY_OF[policy]}
                 groups={groups ?? []}
                 disabled={settingsLocked}
                 onChoice={(groupId, choice) => {
@@ -330,7 +353,17 @@ export default function ShareIntegrationModal({
                     groupRows.filter((row) => row.group_id !== groupId)
                   )
                 }
-                requiredDescription={installation("required")}
+                options={[
+                  {
+                    value: INHERIT,
+                    title: installation("inherit"),
+                    description: installation("inheritDescription"),
+                  },
+                  ...policyOptions.map((option) => ({
+                    ...option,
+                    value: POLICY_OF[option.value],
+                  })),
+                ]}
               />
             </>
           )}

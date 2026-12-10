@@ -15,13 +15,13 @@ import { useNavigation, usePathname, useSearchParams } from "@opal/navigation";
 import { loginPath } from "@/lib/auth/paths";
 import { Logo } from "@/lib/app/components/Logo";
 import { LOGOUT_DISABLED } from "@/lib/constants";
-import { integrationInstallState } from "@/lib/customize/integrations";
 import { useMemberIntegrations } from "@/lib/integrations/hooks";
 import type { MemberIntegration } from "@/lib/integrations/types";
 import { isOAuthCallbackPath } from "@/lib/oauth/desktopCallback";
 import { checkUserIsNoAuthUser, logout } from "@/lib/users/svc";
 import { useUser } from "@/providers/UserProvider";
 import IntegrationConnectButton from "@/sections/plugins/IntegrationConnectButton";
+import { useIntegrationStateCopy } from "@/sections/integrations/integrationLabels";
 
 const LOGO_SIZE_PX = 44;
 const DISMISSED_KEY = "onyx:required-gate-dismissed";
@@ -112,7 +112,8 @@ function GateForUser({ userId, onShowing }: GateForUserProps) {
         : data
             .filter(
               (integration) =>
-                integrationInstallState(integration) === "requiredSignIn"
+                integration.access.required &&
+                integration.access.state === "not_connected"
             )
             .map((integration) => integration.id),
     [data]
@@ -139,7 +140,7 @@ function GateForUser({ userId, onShowing }: GateForUserProps) {
     return ids.flatMap((id) => {
       const integration = byId.get(id);
       return integration &&
-        (blockingIds.includes(id) || integration.status.state === "connected")
+        (blockingIds.includes(id) || integration.access.state === "connected")
         ? [integration]
         : [];
     });
@@ -209,7 +210,7 @@ function RequiredIntegrationGateView({
   const returnPath = query ? `${pathname}?${query}` : pathname;
   const containerRef = useRef<HTMLElement>(null);
   const connectedCount = integrations.filter(
-    (integration) => integration.status.state === "connected"
+    (integration) => integration.access.state === "connected"
   ).length;
 
   const tookFocus = useRef(false);
@@ -336,13 +337,11 @@ function GateRow({
   onConnectFailed,
   onRedirect,
 }: GateRowProps) {
-  const t = useTranslations("integrations.requiredGate");
-  const connected = integration.status.state === "connected";
+  const stateCopy = useIntegrationStateCopy();
+  const connected = integration.access.state === "connected";
   const note = connected
-    ? t("connected")
-    : integration.status.state === "needs_reconnect"
-      ? integration.status.reason
-      : null;
+    ? stateCopy.memberLabel("connected")
+    : stateCopy.memberReason(integration.access);
   return (
     <Section
       role="group"
