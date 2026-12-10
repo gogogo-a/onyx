@@ -151,7 +151,8 @@ def test_members_and_admins_read_the_catalog(
     admin = _call(admin_user, "GET", "/admin/integrations/mcp-apps")
     admin.raise_for_status()
     google = _app(admin.json(), GOOGLE)
-    assert google["can_add"] is True and google["needs_oauth_client"] is True
+    # An admin sets it up for the organization; no one adds it alone.
+    assert google["can_add"] is False and google["needs_oauth_client"] is True
     assert [product["key"] for product in google["products"]][:2] == ["gmail", "drive"]
     assert _call(basic_user, "GET", "/admin/integrations/mcp-apps").status_code == 403
 

@@ -220,7 +220,7 @@ def _openapi(db_session: Session, created: list[int], **kwargs: Any) -> Integrat
 def _access(
     db_session: Session,
     integrations: list[Integration],
-    policy: PluginInstallationPolicy = PluginInstallationPolicy.DEFAULT,
+    policy: PluginInstallationPolicy = PluginInstallationPolicy.AVAILABLE,
 ) -> None:
     give_access(db_session, integrations, published=True, installation_policy=policy)
 
@@ -627,17 +627,6 @@ def test_a_rest_tool_that_gets_401_marks_its_connection(
     assert stored.status is IntegrationConnectionStatus.NEEDS_RECONNECT
 
 
-def test_a_disabled_integration_offers_nothing(
-    db_session: Session, user: User, integration_ids: list[int]
-) -> None:
-    mcp = _mcp(db_session, integration_ids)
-    mcp.enabled = False
-    db_session.commit()
-    _access(db_session, [mcp])
-
-    assert _build(db_session, user, _configuration({mcp.id: {}})) == {}
-
-
 def test_an_integration_with_no_access_gives_no_actions(
     db_session: Session, user: User, integration_ids: list[int]
 ) -> None:
@@ -923,9 +912,8 @@ def test_the_default_agent_uses_the_integrations_that_are_on(
     on = _mcp(db_session, integration_ids)
     off = _openapi(db_session, integration_ids)
     available = _openapi(db_session, integration_ids)
-    _access(db_session, [on])
-    _access(db_session, [off])
-    _access(db_session, [available], PluginInstallationPolicy.AVAILABLE)
+    give_access(db_session, [on], turned_on_for=[user.id])
+    _access(db_session, [off, available])
     db_session.add(
         UserIntegrationPreference(user_id=user.id, integration_id=off.id, enabled=False)
     )

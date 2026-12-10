@@ -17793,7 +17793,6 @@
       "kind": {
         "needs_sign_in": "{name} erfordert eine Anmeldung.",
         "needs_admin": "{name} muss von einem Administrator neu verbunden werden.",
-        "disabled": "Ein Administrator hat {name} ausgeschaltet.",
         "no_access": "{name} ist für Sie nicht mehr verfügbar.",
         "removed": "{name} wurde gelöscht."
       },

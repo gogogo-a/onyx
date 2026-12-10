@@ -29,7 +29,7 @@ from onyx.integrations.policy import (
     unchosen_chat_integrations,
 )
 from onyx.server.features.integrations.models import (
-    IntegrationAvailability,
+    POLICY_OF_AVAILABILITY,
     IntegrationAvailabilityUpdate,
     IntegrationGroupShare,
     IntegrationSharesView,
@@ -89,25 +89,25 @@ def mentionable_integrations(
     }
 
 
-_REQUIRED_MESSAGE = "Your admin made this integration Required. You cannot turn it off."
-
-
-def set_integration_enabled__no_commit(
-    user: User, integration: Integration, enabled: bool, db_session: Session
+def set_member_on__no_commit(
+    user_id: UUID, integration: Integration, on: bool, db_session: Session
 ) -> None:
-    """Save the user's on/off choice. NOT_FOUND when the user has no
-    access."""
-    states = load_user_integration_states([user.id], db_session, [integration.id])
+    """The one path of a user's on/off choice. Connect turns the integration
+    on for the user. Disconnect turns it off and deletes the user's
+    connection of an individual sign-in. A Required integration cannot go
+    off. NOT_FOUND when the user has no access."""
+    states = load_user_integration_states([user_id], db_session, [integration.id])
     if not states:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "Integration not found.")
-    if (
-        not enabled
-        and states[0].installation_policy == PluginInstallationPolicy.REQUIRED
-    ):
-        raise OnyxError(OnyxErrorCode.INVALID_INPUT, _REQUIRED_MESSAGE)
-    set_integration_preferences__no_commit(
-        user.id, [integration.id], enabled, db_session
-    )
+    if not on:
+        if states[0].installation_policy == PluginInstallationPolicy.REQUIRED:
+            raise OnyxError(
+                OnyxErrorCode.INVALID_INPUT,
+                f"Your admin made {integration.name} Required. You cannot turn it off.",
+            )
+        if integration.auth_mode is IntegrationAuthMode.INDIVIDUAL:
+            delete_connection__no_commit(db_session, integration.id, user_id)
+    set_integration_preferences__no_commit(user_id, [integration.id], on, db_session)
 
 
 def turn_on_after_connect__no_commit(
@@ -128,25 +128,6 @@ def turn_on_after_connect__no_commit(
         set_integration_preferences__no_commit(
             user.id, [integration_id], True, db_session, keep_saved=True
         )
-
-
-def disconnect_integration__no_commit(
-    user: User, integration: Integration, db_session: Session
-) -> None:
-    """Turn the integration off for the user, and delete the user's
-    connection of an individual sign-in. A Required integration stays on:
-    only its connection goes."""
-    states = load_user_integration_states([user.id], db_session, [integration.id])
-    if not states:
-        raise OnyxError(OnyxErrorCode.NOT_FOUND, "Integration not found.")
-    individual = integration.auth_mode is IntegrationAuthMode.INDIVIDUAL
-    if individual:
-        delete_connection__no_commit(db_session, integration.id, user.id)
-    if states[0].installation_policy == PluginInstallationPolicy.REQUIRED:
-        if individual:
-            return
-        raise OnyxError(OnyxErrorCode.INVALID_INPUT, _REQUIRED_MESSAGE)
-    set_integration_preferences__no_commit(user.id, [integration.id], False, db_session)
 
 
 def set_company_policy__no_commit(
@@ -170,13 +151,6 @@ def set_group_settings__no_commit(
     set_integration_group_settings__no_commit(integration, settings, user, db_session)
 
 
-_POLICY_OF_AVAILABILITY = {
-    IntegrationAvailability.OFF: PluginInstallationPolicy.NOT_AVAILABLE,
-    IntegrationAvailability.AVAILABLE: PluginInstallationPolicy.AVAILABLE,
-    IntegrationAvailability.REQUIRED: PluginInstallationPolicy.REQUIRED,
-}
-
-
 def set_availability__no_commit(
     user: User,
     integration: Integration,
@@ -184,18 +158,20 @@ def set_availability__no_commit(
     db_session: Session,
 ) -> None:
     """Set who gets a locked integration: the company setting and the group
-    settings. The company setting is the one source of Off, so the write
-    also turns on an integration that an admin turned off."""
-    integration.enabled = True
+    settings."""
     set_company_policy__no_commit(
-        integration, _POLICY_OF_AVAILABILITY[update.state], db_session
+        integration, POLICY_OF_AVAILABILITY[update.state], db_session
     )
     if update.group_settings:
         set_group_settings__no_commit(
             user,
             integration,
             {
-                setting.group_id: setting.installation_policy
+                setting.group_id: (
+                    POLICY_OF_AVAILABILITY[setting.state]
+                    if setting.state is not None
+                    else None
+                )
                 for setting in update.group_settings
             },
             db_session,

@@ -856,6 +856,7 @@ class IntegrationTokenStorage(TokenStorage):
         check_settings_unchanged: Callable[[Session], None] | None = None,
         check_destination: Callable[[Session], None] | None = None,
         replace_client_on_issuer_change: bool = False,
+        after_authorization: Callable[[Session], None] | None = None,
     ) -> None:
         self.integration_id = integration_id
         self.user_id = user_id
@@ -877,6 +878,9 @@ class IntegrationTokenStorage(TokenStorage):
         # another flow before set_client_info writes.
         self._client_loaded = False
         self._loaded_client: OAuthClientInformationFull | None = None
+        # Runs in the transaction that saves a new grant, so the work that
+        # goes with the sign-in commits with it, or not at all.
+        self.after_authorization = after_authorization
         self.refresh_attempt_id: str | None = None
         self._oauth_context: OAuthContext | None = None
 
@@ -987,6 +991,9 @@ class IntegrationTokenStorage(TokenStorage):
                     "MCP OAuth client registration changed while authorization "
                     "was pending.",
                 )
+            if self.after_authorization is not None:
+                self.after_authorization(db_session)
+            # Commits the work of after_authorization with the grant.
             self._write_tokens(db_session, tokens, keep_refresh=False)
 
     async def _persist_tokens(

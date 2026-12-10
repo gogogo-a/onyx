@@ -17793,7 +17793,6 @@
       "kind": {
         "needs_sign_in": "{name} 需要登录。",
         "needs_admin": "{name} 需要管理员重新连接。",
-        "disabled": "管理员已关闭 {name}。",
         "no_access": "{name} 已不再对您可用。",
         "removed": "{name} 已被删除。"
       },

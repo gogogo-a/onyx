@@ -174,12 +174,16 @@ not set up: the admin sees the reason `missing_client`, members cannot use it,
 and a sign-in does not start.
 `GET /integrations/mcp-apps` and `GET /admin/integrations/mcp-apps` list the
 catalog (`service.mcp_app_views`). Each app carries the caller's `access`
-(the state and reason of the caller's integration of the app, else
-not_connected and never_connected when the caller can add it, else
-not_available and not_set_up) and `can_set_up` (a global action manager with
-no integration of the app). A member can add an app with
-`needs_oauth_client` false for themselves
-(`POST /integrations/mcp-apps/{app_key}`). The member view of an app has no
+(the state and reason of the caller's integration of the app; not_available
+and no_access outside the groups that an admin gave an integration of it to
+(`group_limited_integration_ids`); not_connected and never_connected when the
+caller can add it; else not_available and not_set_up), `can_add` (the caller
+may add it for themselves alone) and `can_set_up` (a global action manager
+may set it up for the organization: no integration of the app exists, of any
+owner, also one that is off). The admin list gives the integration of the app
+of any owner. A member can add an app with `needs_oauth_client` false for
+themselves (`POST /integrations/mcp-apps/{app_key}`), not when an admin gave it
+to other groups. The member view of an app has no
 `server_url`: its products are its servers. An app signs in in DISCOVERY mode:
 with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
 (`MCP_APP_<VENDOR>_CLIENT_ID` and `_CLIENT_SECRET`). Onyx's own client is never
@@ -369,15 +373,20 @@ it.
 - The user's on/off choice is a `user_integration_preference` row. REQUIRED is
   always on, and AVAILABLE is on only when the user turned it on. An
   integration has no DEFAULT setting: the integration routes refuse it
-  (`server/features/integrations/models.py:IntegrationPolicy`).
-- Connect turns an integration on for the user: the user's own connection
-  (`save_connection_fields__no_commit`, `complete_integration_oauth`) or
-  `PUT /integrations/{id}/enabled` for a shared or no sign-in. Disconnect
-  (`DELETE /integrations/{id}/connection`,
-  `integrations/access.py:disconnect_integration__no_commit`) turns it off and deletes the
-  user's connection of an individual sign-in. A Required integration stays on.
-- `integration.enabled = false` turns the integration off for each user. The
-  access stays. Only rows from before the availability route have it.
+  (`server/features/integrations/models.py:IntegrationAvailability`, off,
+  available or required, for the company and for each group).
+- `integrations/access.py:set_member_on__no_commit` is the one path of the
+  user's choice. Connect turns an integration on for the user: the user's own
+  connection (`save_connection_fields__no_commit`, and
+  `complete_integration_oauth` in the transaction of the grant) or
+  `PUT /integrations/{id}/enabled` for a shared or no sign-in (an individual
+  sign-in gives 400). Disconnect (`DELETE /integrations/{id}/connection`)
+  turns it off and deletes the user's connection of an individual sign-in.
+  `PATCH /tool/{id}/preferences` uses the same path. A Required integration
+  cannot go off.
+- Off is the company setting NOT_AVAILABLE: only the owner, the shares and
+  the groups whose own setting is not off keep the integration. No other
+  switch turns an integration off.
 - A share gives use only. Each share row is saved as VIEWER
   (`replace_integration_shares__no_commit`).
 - A plugin gives no access to an integration, and no code names an
@@ -394,10 +403,10 @@ it.
   `state` is `not_available` (only an admin can fix it), `not_connected` (the
   user can connect it) or `connected` (`integrations/service.py:member_state`).
   `reason` is an `IntegrationStateReason` code and `message` the service's own
-  words. A client does not derive it. Each admin row has `state`:
-  `needs_setup`, `off` (turned off or Not available), `available` (also for
-  Installed) or `required`, with `reason` and `message` the same way
-  (`integrations/service.py:_admin_state`). `_setup_problem` is the one check
+  words. A client does not derive it. Each admin row has `state`, the
+  company setting (`IntegrationAvailability`: off, available or required),
+  and `setup_reason` with `message`: what the setup needs, None when it is
+  done (`integrations/service.py:_admin_state`). `_setup_problem` is the one check
   of a setup that only an admin can fix, for both.
 - Migration `730bce2814a0` fills the access tables, `persona__integration`,
   `scheduled_task__integration` and `disabled_integration_ids` from the
@@ -543,13 +552,13 @@ is saved as no row, so it follows the admin, except Ask and Auto: they are kept,
 because they are the user's only way to make an agent's Allow stricter again.
 - The access routes take the integration id (logic in
   `integrations/access.py`):
-  `PUT /integrations/{id}/enabled` writes the user's on/off choice (Required
-  cannot go off; no access gives 404),
+  `PUT /integrations/{id}/enabled` writes the user's on/off choice of a
+  shared or no sign-in (Required cannot go off; no access gives 404),
   `PUT /admin/integrations/{id}/availability` sets who gets the integration
   in one write (organization-wide manage-actions): `state` off, available
   or required is the company setting (off is NOT_AVAILABLE, which makes the
-  integration private), `group_settings` changes groups, and the write sets
-  `integration.enabled`. Only off is allowed while the setup is not done,
+  integration private), and `group_settings` changes groups with the same
+  values. Only off is allowed while the setup is not done,
   `GET`/`PUT /integrations/{id}/access` reads and replaces the shares of a
   private integration (a user for whom `manages_integration` is true; the
   share rules of plugins apply through `db/plugin.py:check_access_change`),

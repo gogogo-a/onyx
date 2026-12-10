@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Generator
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from onyx.db.app_skill import built_in_app_skills
@@ -19,7 +19,7 @@ from onyx.db.enums import ExternalAppType
 from onyx.db.external_app import delete_external_app__no_commit
 from onyx.db.models import (
     ExternalApp,
-    Integration,
+    Integration__User,
     Plugin,
     PluginVersion,
     Skill,
@@ -40,6 +40,7 @@ from onyx.server.features.skill.response_helpers import skills_list_response_for
 from onyx.skills.built_in import EXTERNAL_APP_BUILT_IN_SKILL_IDS
 from onyx.skills.models import SkillUsage
 from tests.external_dependency_unit.craft.db_helpers import (
+    app_integration_id,
     give_app_to_user,
     make_external_app,
     make_skill,
@@ -182,7 +183,9 @@ def test_a_skill_plugin_that_holds_the_app_gives_no_built_in_skill(
     assert slack_id not in runtime.values()
 
 
-def test_turned_off_integration_gives_no_built_in_skill(session: Session) -> None:
+def test_an_integration_the_user_lost_gives_no_built_in_skill(
+    session: Session,
+) -> None:
     user = make_user(session)
     slack_id = EXTERNAL_APP_BUILT_IN_SKILL_IDS[ExternalAppType.SLACK]
     reset_built_in_skill_row(session, built_in_skill_id=slack_id)
@@ -192,10 +195,11 @@ def test_turned_off_integration_gives_no_built_in_skill(session: Session) -> Non
     give_app_to_user(session, app=app, user=user)
     assert _app_skills(user, session) == {slack_id: app.id}
 
+    # The integration is Off, and the share that gave the user access goes.
     session.execute(
-        update(Integration)
-        .where(Integration.external_app_id == app.id)
-        .values(enabled=False)
+        delete(Integration__User).where(
+            Integration__User.integration_id == app_integration_id(session, app)
+        )
     )
 
     assert _app_skills(user, session) == {}

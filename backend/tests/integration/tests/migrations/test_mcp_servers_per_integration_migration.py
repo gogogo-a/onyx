@@ -178,16 +178,25 @@ def test_a_downgrade_drops_an_app_with_no_server(engine: Engine) -> None:
         )
 
 
-def _insert_user(conn: Connection, tag: str) -> UUID:
+def _insert_user(
+    conn: Connection,
+    tag: str,
+    *,
+    is_active: bool = True,
+    account_type: str = "STANDARD",
+) -> UUID:
     user_id = uuid4()
     conn.execute(
         text(
             'INSERT INTO "user" (id, email, hashed_password, is_active, '
-            "is_superuser, is_verified) VALUES (:id, :email, '', true, false, true)"
+            "is_superuser, is_verified, account_type) VALUES (:id, :email, '', "
+            ":is_active, false, true, :account_type)"
         ),
         {
             "id": user_id,
             "email": f"default-setting-{tag}-{uuid4().hex[:8]}@example.com",
+            "is_active": is_active,
+            "account_type": account_type,
         },
     )
     return user_id
@@ -210,6 +219,8 @@ def test_upgrade_keeps_default_integrations_on_for_their_users(engine: Engine) -
         kept, turned_off, grouped, outside = (
             _insert_user(conn, tag) for tag in ("kept", "off", "grouped", "outside")
         )
+        inactive = _insert_user(conn, "inactive", is_active=False)
+        bot = _insert_user(conn, "bot", account_type="BOT")
         company = _insert_integration(conn, f"company-{suffix}", "DEFAULT")
         for_group = _insert_integration(conn, f"group-{suffix}", "NOT_AVAILABLE")
         group_id = conn.execute(
@@ -264,6 +275,9 @@ def test_upgrade_keeps_default_integrations_on_for_their_users(engine: Engine) -
             assert choices[(grouped, for_group)] is True
             assert (outside, for_group) not in choices
             assert (later, company) not in choices
+            # Only active standard users get a choice.
+            assert (inactive, company) not in choices
+            assert (bot, company) not in choices
             assert conn.execute(
                 text(
                     "SELECT installation_policy FROM integration "
@@ -302,5 +316,70 @@ def test_upgrade_keeps_default_integrations_on_for_their_users(engine: Engine) -
                 text('DELETE FROM "user" WHERE id IN :ids').bindparams(
                     bindparam("ids", expanding=True)
                 ),
-                {"ids": [kept, turned_off, grouped, outside, later]},
+                {"ids": [kept, turned_off, grouped, outside, inactive, bot, later]},
+            )
+
+
+def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
+    engine: Engine,
+) -> None:
+    suffix = uuid4().hex[:8]
+    with engine.begin() as conn:
+        turned_off = _insert_integration(conn, f"turned-off-{suffix}", "AVAILABLE")
+        conn.execute(
+            text("UPDATE integration SET enabled = false WHERE id = :id"),
+            {"id": turned_off},
+        )
+        group_id = conn.execute(
+            text(
+                "INSERT INTO user_group (name, is_up_to_date, "
+                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+            ),
+            {"name": f"turned-off-group-{suffix}"},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO integration__user_group (integration_id, user_group_id, "
+                "installation_policy) VALUES (:id, :group_id, 'AVAILABLE')"
+            ),
+            {"id": turned_off, "group_id": group_id},
+        )
+
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+
+    try:
+        with engine.connect() as conn:
+            assert (
+                conn.execute(
+                    text("SELECT installation_policy FROM integration WHERE id = :id"),
+                    {"id": turned_off},
+                ).scalar_one()
+                == "NOT_AVAILABLE"
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT count(*) FROM integration__user_group "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": turned_off},
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_name = 'integration' AND column_name = 'enabled'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM integration WHERE id = :id"), {"id": turned_off}
+            )
+            conn.execute(
+                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
             )

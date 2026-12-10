@@ -11,6 +11,7 @@ from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -23,7 +24,6 @@ from onyx.db.enums import (
     IntegrationAuthMode,
     IntegrationConnectionStatus,
     IntegrationOAuthProviderMode,
-    PluginInstallationPolicy,
 )
 from onyx.db.integration import (
     list_integration_actions,
@@ -33,7 +33,10 @@ from onyx.db.integration_connection import get_connection, get_oauth_client
 from onyx.db.models import Integration, User
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations import mcp_apps
-from onyx.integrations.access import disconnect_integration__no_commit
+from onyx.integrations.access import (
+    set_availability__no_commit,
+    set_member_on__no_commit,
+)
 from onyx.integrations.call_credentials import resolve_call_credentials
 from onyx.integrations.connections import ConnectionProblem
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
@@ -53,8 +56,10 @@ from onyx.integrations.service import (
 from onyx.llm.cancellation import CancellationSignal
 from onyx.llm.models import ToolResult
 from onyx.server.features.integrations.models import (
-    AdminIntegrationState,
+    IntegrationAvailability,
+    IntegrationAvailabilityUpdate,
     IntegrationCreate,
+    IntegrationGroupSettingChange,
     IntegrationStateReason,
     IntegrationUpdate,
     McpAppProductInput,
@@ -69,6 +74,8 @@ from onyx.server.security.models import SSRFProtectionLevel
 from onyx.tools.models import ToolContext
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 from tests.external_dependency_unit.conftest import MakeTestUser
+from tests.external_dependency_unit.craft.db_helpers import make_group
+from tests.external_dependency_unit.integration_helpers import delete_integrations
 
 MOCK_VENDOR_SCRIPT = (
     Path(__file__).resolve().parents[2]
@@ -151,13 +158,13 @@ def _create(
     products: list[McpAppProductInput] | None,
     oauth_client: OAuthClientInput | None = MOCK_CLIENT,
     *,
-    policy: PluginInstallationPolicy | None = None,
+    policy: IntegrationAvailability | None = None,
 ) -> Integration:
     integration = create_integration__no_commit(
         admin,
         IntegrationCreate(
             for_organization=policy is not None,
-            installation_policy=policy,
+            state=policy,
             name="Google Workspace",
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
             auth_method=IntegrationAuthMethod.OAUTH2,
@@ -299,7 +306,8 @@ def test_catalog_marks_what_onyx_client_cannot_serve(
         "chat",
     ]
     assert all(p.allowed for p in own.products) and not own.onyx_client_available
-    assert own.can_add and own.redirect_uri.endswith("/mcp/oauth/callback")
+    # An admin sets the app up for the organization; no one adds it alone.
+    assert not own.can_add and own.redirect_uri.endswith("/mcp/oauth/callback")
 
     monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
     monkeypatch.setitem(mcp_apps._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET))
@@ -434,14 +442,14 @@ def test_an_app_that_needs_a_client_and_has_none_needs_setup(
         admin,
         None,
         oauth_client=None,
-        policy=PluginInstallationPolicy.AVAILABLE,
+        policy=IntegrationAvailability.AVAILABLE,
     )
 
     (view,) = [
         v for v in list_admin_integrations(admin, db_session) if v.id == integration.id
     ]
-    assert (view.state, view.reason) == (
-        AdminIntegrationState.NEEDS_SETUP,
+    assert (view.state, view.setup_reason) == (
+        IntegrationAvailability.AVAILABLE,
         IntegrationStateReason.MISSING_CLIENT,
     )
     access = member_view(admin, integration, db_session).access
@@ -730,36 +738,127 @@ def test_a_member_adds_an_app_that_needs_no_admin_setup(
 
 
 def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
-    db_session: Session, admin: User, make_test_user: MakeTestUser
+    db_session: Session,
+    admin: User,
+    make_test_user: MakeTestUser,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     member = make_test_user("mcp-app-catalog-member")
+    key = f"probe_{uuid4().hex[:8]}"
+    monkeypatch.setitem(
+        mcp_apps.MCP_APPS,
+        key,
+        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
+    )
 
-    def views(user: User) -> dict[str, McpAppView]:
-        return {
-            view.key: view for view in mcp_app_views(user, db_session, for_admin=False)
-        }
+    def view(user: User, *, for_admin: bool = False) -> McpAppView:
+        (found,) = [
+            v
+            for v in mcp_app_views(user, db_session, for_admin=for_admin)
+            if v.key == key
+        ]
+        return found
 
-    linear = views(member)["linear"]
-    assert (linear.access.state, linear.access.reason, linear.can_set_up) == (
+    fresh = view(member)
+    assert (fresh.access.state, fresh.access.reason) == (
         MemberIntegrationState.NOT_CONNECTED,
         IntegrationStateReason.NEVER_CONNECTED,
-        False,
     )
-    google = views(member)[GOOGLE]
-    if google.integration_id is None:
-        assert (google.access.state, google.access.reason) == (
-            MemberIntegrationState.NOT_AVAILABLE,
-            IntegrationStateReason.NOT_SET_UP,
-        )
-    assert views(admin)["linear"].can_set_up is (
-        views(admin)["linear"].integration_id is None
-    )
+    assert (fresh.can_add, fresh.can_set_up) == (True, False)
+    assert view(admin, for_admin=True).can_set_up
 
+    group = make_group(db_session)
+    db_session.commit()
+    organization = create_integration__no_commit(
+        admin,
+        IntegrationCreate(
+            for_organization=True,
+            state=IntegrationAvailability.OFF,
+            name="Probe",
+            auth_mode=IntegrationAuthMode.INDIVIDUAL,
+            auth_method=IntegrationAuthMethod.OAUTH2,
+            config=McpServerConfigInput(mcp_app=key),
+        ),
+        db_session,
+    )
+    db_session.commit()
+    try:
+        # An app that is off is still set up: no second setup.
+        shown = view(admin, for_admin=True)
+        assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
+
+        set_availability__no_commit(
+            admin,
+            organization,
+            IntegrationAvailabilityUpdate(
+                state=IntegrationAvailability.OFF,
+                group_settings=[
+                    IntegrationGroupSettingChange(
+                        group_id=group.id, state=IntegrationAvailability.AVAILABLE
+                    )
+                ],
+            ),
+            db_session,
+        )
+        db_session.commit()
+        # The admin gave the app to a group that the member is not in.
+        outside = view(member)
+        assert (outside.access.state, outside.access.reason, outside.can_add) == (
+            MemberIntegrationState.NOT_AVAILABLE,
+            IntegrationStateReason.NO_ACCESS,
+            False,
+        )
+        with pytest.raises(OnyxError):
+            add_member_mcp_app__no_commit(member, key, db_session)
+    finally:
+        db_session.rollback()
+        delete_integrations(db_session, [organization.id])
+        db_session.delete(group)
+        db_session.commit()
+
+
+def test_a_members_own_copy_of_an_app_is_not_set_up_again(
+    db_session: Session,
+    admin: User,
+    make_test_user: MakeTestUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    member = make_test_user("mcp-app-own-copy-member")
+    key = f"probe_{uuid4().hex[:8]}"
+    monkeypatch.setitem(
+        mcp_apps.MCP_APPS,
+        key,
+        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
+    )
+    own = add_member_mcp_app__no_commit(member, key, db_session)
+    db_session.commit()
+    try:
+        (shown,) = [
+            v for v in mcp_app_views(admin, db_session, for_admin=True) if v.key == key
+        ]
+        assert (shown.integration_id, shown.can_set_up) == (own.id, False)
+    finally:
+        db_session.rollback()
+        delete_integrations(db_session, [own.id])
+
+
+def test_a_member_app_state_comes_from_the_members_integration(
+    db_session: Session, make_test_user: MakeTestUser
+) -> None:
+    member = make_test_user("mcp-app-own-member")
     integration = add_member_mcp_app__no_commit(member, "linear", db_session)
     db_session.commit()
-    linear = views(member)["linear"]
+    (linear,) = [
+        v
+        for v in mcp_app_views(member, db_session, for_admin=False)
+        if v.key == "linear"
+    ]
     access = member_view(member, integration, db_session).access
-    assert (linear.access.state, linear.access.reason) == (access.state, access.reason)
+    assert (linear.access.state, linear.access.reason, linear.can_add) == (
+        access.state,
+        access.reason,
+        False,
+    )
 
 
 def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
@@ -767,7 +866,7 @@ def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
 ) -> None:
     member = make_test_user("mcp-app-connect-member")
     integration = _create(
-        db_session, admin, _products(vendor), policy=PluginInstallationPolicy.AVAILABLE
+        db_session, admin, _products(vendor), policy=IntegrationAvailability.AVAILABLE
     )
     view = member_view(member, integration, db_session)
     # The product list is the truth of an app: it has no one server URL.
@@ -784,7 +883,7 @@ def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
         MemberIntegrationState.CONNECTED,
         True,
     )
-    disconnect_integration__no_commit(member, integration, db_session)
+    set_member_on__no_commit(member.id, integration, False, db_session)
     db_session.commit()
     access = member_view(member, integration, db_session).access
     assert (access.state, access.reason) == (
@@ -803,20 +902,20 @@ def test_admin_states_and_the_required_flag(
         admin,
         None,
         oauth_client=None,
-        policy=PluginInstallationPolicy.REQUIRED,
+        policy=IntegrationAvailability.REQUIRED,
     )
     private = _create(db_session, admin, None)
 
     def states() -> dict[
-        int, tuple[AdminIntegrationState, IntegrationStateReason | None]
+        int, tuple[IntegrationAvailability, IntegrationStateReason | None]
     ]:
         return {
-            view.id: (view.state, view.reason)
+            view.id: (view.state, view.setup_reason)
             for view in list_admin_integrations(admin, db_session)
         }
 
-    assert states()[required.id] == (AdminIntegrationState.REQUIRED, None)
-    assert states()[private.id] == (AdminIntegrationState.OFF, None)
+    assert states()[required.id] == (IntegrationAvailability.REQUIRED, None)
+    assert states()[private.id] == (IntegrationAvailability.OFF, None)
     assert member_view(admin, required, db_session).access.required
 
     # A product that the catalog later takes off Onyx's own client.
@@ -836,7 +935,7 @@ def test_admin_states_and_the_required_flag(
         ),
     )
     assert states()[required.id] == (
-        AdminIntegrationState.NEEDS_SETUP,
+        IntegrationAvailability.REQUIRED,
         IntegrationStateReason.NEEDS_OWN_CLIENT,
     )
 

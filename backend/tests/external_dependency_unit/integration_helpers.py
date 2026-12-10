@@ -27,6 +27,7 @@ from onyx.db.integration import (
     replace_integration_actions__no_commit,
     write_openapi_document__no_commit,
 )
+from onyx.db.integration_access import set_integration_preferences__no_commit
 from onyx.db.models import (
     ApiApp,
     ExternalApp,
@@ -38,7 +39,6 @@ from onyx.db.models import (
     MCPServer,
     Persona__Integration,
     Tool,
-    UserIntegrationPreference,
 )
 from onyx.integrations.kinds.api import sync_integration_actions__no_commit
 from onyx.integrations.kinds.mcp_server import mcp_action_default_policy
@@ -290,10 +290,11 @@ def give_access(
     published: bool = True,
     installation_policy: PluginInstallationPolicy | None = None,
     owner_user_id: UUID | None = None,
+    turned_on_for: Sequence[UUID] = (),
 ) -> None:
     """``published``: each user has access, with ``installation_policy``
     (Available when None). Else the integrations are private and only the
-    owner has access."""
+    owner has access. Each user of ``turned_on_for`` connected them."""
     for integration in integrations:
         set_integration_access(
             db_session,
@@ -305,17 +306,19 @@ def give_access(
             ),
             owner_user_id=owner_user_id,
         )
+    for user_id in turned_on_for:
+        set_integration_preferences__no_commit(
+            user_id, [integration.id for integration in integrations], True, db_session
+        )
+    db_session.commit()
 
 
 def turn_off_integrations(
     db_session: Session, user_id: UUID, integrations: Sequence[Integration]
 ) -> None:
     """Save the choice of the user to turn each integration off."""
-    db_session.add_all(
-        UserIntegrationPreference(
-            user_id=user_id, integration_id=integration.id, enabled=False
-        )
-        for integration in integrations
+    set_integration_preferences__no_commit(
+        user_id, [integration.id for integration in integrations], False, db_session
     )
     db_session.commit()
 

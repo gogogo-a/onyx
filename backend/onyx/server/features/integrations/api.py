@@ -8,14 +8,15 @@ from sqlalchemy.orm import Session
 
 from onyx.auth.permissions import require_permission
 from onyx.db.engine.sql_engine import get_session
-from onyx.db.enums import Permission
+from onyx.db.enums import IntegrationAuthMode, Permission
 from onyx.db.models import User
+from onyx.error_handling.error_codes import OnyxErrorCode
+from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.access import (
     agent_integration_ids_for_user,
     check_private,
-    disconnect_integration__no_commit,
     integration_shares_view,
-    set_integration_enabled__no_commit,
+    set_member_on__no_commit,
     share_integration__no_commit,
 )
 from onyx.integrations.connections import (
@@ -144,8 +145,15 @@ def set_integration_enabled(
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
 ) -> MemberIntegration:
+    """Connect or Disconnect an integration with a shared or no sign-in. An
+    individual sign-in connects through its own sign-in."""
     integration = get_member_integration(user, integration_id, db_session)
-    set_integration_enabled__no_commit(user, integration, request.enabled, db_session)
+    if integration.auth_mode is IntegrationAuthMode.INDIVIDUAL:
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT,
+            f"Sign in to {integration.name} to connect it.",
+        )
+    set_member_on__no_commit(user.id, integration, request.enabled, db_session)
     db_session.commit()
     return member_view(user, integration, db_session)
 
@@ -200,7 +208,7 @@ def delete_member_connection(
     db_session: Session = Depends(get_session),
 ) -> MemberIntegration:
     integration = get_member_integration(user, integration_id, db_session)
-    disconnect_integration__no_commit(user, integration, db_session)
+    set_member_on__no_commit(user.id, integration, False, db_session)
     db_session.commit()
     return member_view(user, integration, db_session)
 

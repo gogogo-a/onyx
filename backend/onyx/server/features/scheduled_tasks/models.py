@@ -39,7 +39,6 @@ class TaskIntegrationProblemKind(str, Enum):
     # signs in, or an admin reconnects it, turns it on or gives access.
     NEEDS_SIGN_IN = "needs_sign_in"
     NEEDS_ADMIN = "needs_admin"
-    DISABLED = "disabled"
     NO_ACCESS = "no_access"
     # Runs go on without the integration.
     REMOVED = "removed"

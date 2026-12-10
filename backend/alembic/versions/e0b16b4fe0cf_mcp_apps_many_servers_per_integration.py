@@ -21,10 +21,25 @@ them.
 
 An integration has no Default install setting: a member turns an Available
 integration on. So that members keep the integrations that they have on, the
-upgrade saves an on choice for each user whose setting of an integration is
-Default and who has no choice saved, then turns each Default setting of an
-integration, and of its groups, into Available. The downgrade keeps them
-Available.
+upgrade saves an on choice for each active standard user (not a bot, a
+service account, an anonymous user or an account of permission sync) whose
+setting of an integration is Default and who has no choice saved, then turns
+each Default setting of an integration, and of its groups, into Available. The
+downgrade keeps them Available. The insert writes at most one row for each such
+user and each integration with a Default setting: about 200,000 rows for
+10,000 users and 20 such integrations, and none where no setting is Default.
+
+An admin turned an integration off with integration.enabled. Off is now the
+Not available company setting, so the upgrade gives each integration that is
+turned off that setting, removes the group settings that give more, and drops
+the column. As with any Not available integration, its owner and its shares
+(of users, and of groups with a permission) keep it. The downgrade adds the
+column back, on for each integration.
+
+The choices and the settings change first, before the DDL takes its exclusive
+locks, so the insert holds only row locks while it runs. They stay in the
+schema's migration transaction: a step after its commit would leave a schema
+whose upgrade cannot run again when that step fails.
 
 The whole upgrade runs in with_bounded_lock_wait in the schema's migration
 transaction. mcp_server, integration and integration_action hold a few rows
@@ -106,7 +121,9 @@ FROM "user" u
 CROSS JOIN candidate c
 LEFT JOIN user_groups ugc ON ugc.user_id = u.id
 LEFT JOIN group_rows gr ON gr.user_id = u.id AND gr.integration_id = c.id
-WHERE CASE
+WHERE u.is_active
+AND u.account_type = 'STANDARD'
+AND CASE
     WHEN coalesce(ugc.groups, 0) = 0 THEN c.company_rank
     WHEN coalesce(gr.setting_groups, 0) < ugc.groups
         THEN greatest(gr.max_rank, c.company_rank)
@@ -118,6 +135,30 @@ ON CONFLICT (user_id, integration_id) DO NOTHING
 
 def upgrade() -> None:
     def move_link() -> None:
+        op.execute(
+            "UPDATE integration SET installation_policy = 'NOT_AVAILABLE' "
+            "WHERE NOT enabled"
+        )
+        op.execute(
+            "UPDATE integration__user_group SET installation_policy = NULL "
+            "FROM integration WHERE integration.id = "
+            "integration__user_group.integration_id AND NOT integration.enabled "
+            "AND integration__user_group.installation_policy <> 'NOT_AVAILABLE'"
+        )
+        op.execute(
+            "DELETE FROM integration__user_group WHERE permission IS NULL "
+            "AND installation_policy IS NULL AND integration_id IN "
+            "(SELECT id FROM integration WHERE NOT enabled)"
+        )
+        op.execute(_SAVE_DEFAULT_CHOICES)
+        op.execute(
+            "UPDATE integration SET installation_policy = 'AVAILABLE' "
+            "WHERE installation_policy = 'DEFAULT'"
+        )
+        op.execute(
+            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
+            "WHERE installation_policy = 'DEFAULT'"
+        )
         op.add_column("mcp_server", sa.Column("integration_id", sa.Integer()))
         op.add_column(
             "mcp_server",
@@ -174,17 +215,9 @@ def upgrade() -> None:
         op.drop_constraint(_SINGLE_KIND_ROW_CHECK, "integration", type_="check")
         op.drop_constraint(_KIND_ROW_CHECK, "integration", type_="check")
         op.drop_column("integration", "mcp_server_id")
+        op.drop_column("integration", "enabled")
         op.create_check_constraint(  # migration-design: allow not-valid - integration holds a few admin-written rows per tenant; the check reads its rows in this transaction
             _KIND_ROW_CHECK, "integration", _KIND_ROW_RULE
-        )
-        op.execute(_SAVE_DEFAULT_CHOICES)
-        op.execute(
-            "UPDATE integration SET installation_policy = 'AVAILABLE' "
-            "WHERE installation_policy = 'DEFAULT'"
-        )
-        op.execute(
-            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
-            "WHERE installation_policy = 'DEFAULT'"
         )
 
     with_bounded_lock_wait(
@@ -194,6 +227,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     def restore_link() -> None:
+        op.add_column(
+            "integration",
+            sa.Column(
+                "enabled", sa.Boolean(), nullable=False, server_default=sa.true()
+            ),
+        )
         op.drop_constraint(_KIND_ROW_CHECK, "integration", type_="check")
         op.add_column("integration", sa.Column("mcp_server_id", sa.Integer()))
         # The previous release holds one server for each integration: the

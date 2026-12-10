@@ -17793,7 +17793,6 @@
       "kind": {
         "needs_sign_in": "{name} precisa de login.",
         "needs_admin": "{name} precisa que um administrador o reconecte.",
-        "disabled": "Um administrador desativou {name}.",
         "no_access": "{name} não está mais disponível para você.",
         "removed": "{name} foi excluído."
       },

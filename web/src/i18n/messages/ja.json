@@ -17793,7 +17793,6 @@
       "kind": {
         "needs_sign_in": "{name}にはサインインが必要です。",
         "needs_admin": "{name}は管理者による再接続が必要です。",
-        "disabled": "管理者が{name}をオフにしました。",
         "no_access": "{name}は利用できなくなりました。",
         "removed": "{name}は削除されました。"
       },

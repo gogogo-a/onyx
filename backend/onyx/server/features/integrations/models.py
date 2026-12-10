@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from onyx.db.enums import (
     IntegrationAuthMethod,
@@ -19,19 +19,6 @@ from onyx.integrations.mcp_apps import McpAppSetupStep
 from onyx.integrations.models import EffectivePolicy
 from onyx.oauth.models import SafeOAuthReturnPath
 from onyx.server.features.mcp.models import HeaderTemplate
-
-
-def _not_default(policy: PluginInstallationPolicy) -> PluginInstallationPolicy:
-    if policy is PluginInstallationPolicy.DEFAULT:
-        raise ValueError(
-            "An integration has no Default setting. Use AVAILABLE: each member "
-            "connects it."
-        )
-    return policy
-
-
-# An install setting of an integration. DEFAULT is for plugins only.
-IntegrationPolicy = Annotated[PluginInstallationPolicy, AfterValidator(_not_default)]
 
 
 class IntegrationShape(str, Enum):
@@ -54,8 +41,7 @@ class IntegrationStateReason(str, Enum):
 
     # Member: not_available.
     NO_ACCESS = "no_access"
-    TURNED_OFF_BY_ADMIN = "turned_off_by_admin"
-    # Member not_available, and admin needs_setup.
+    # Member not_available, and the admin's setup_reason.
     NOT_SET_UP = "not_set_up"
     MISSING_CLIENT = "missing_client"
     MISSING_HEADER_TEMPLATE = "missing_header_template"
@@ -67,7 +53,7 @@ class IntegrationStateReason(str, Enum):
     SIGN_IN_REVOKED = "sign_in_revoked"
     SIGN_IN_SETTINGS_CHANGED = "sign_in_settings_changed"
     NEEDS_MORE_ACCESS = "needs_more_access"
-    # Admin needs_setup, and a product that is not allowed: Onyx's own client
+    # The admin's setup_reason, and a product that is not allowed: Onyx's own client
     # cannot serve the product.
     NEEDS_OWN_CLIENT = "needs_own_client"
     # A product that is on, whose tools did not load: they load after a
@@ -81,8 +67,8 @@ class MemberIntegrationState(str, Enum):
     """What one user gets from an integration. ``IntegrationAccess.reason``
     says why it is not connected."""
 
-    # Only an admin can change it: the user has no access, an admin turned
-    # it off, its setup is not done, or it is broken for everyone.
+    # Only an admin can change it: the user has no access, its setup is not
+    # done, or it is broken for everyone.
     NOT_AVAILABLE = "not_available"
     # The user can connect it: the user never connected or turned it off,
     # or the sign-in expired, was revoked or needs more access.
@@ -93,25 +79,25 @@ class MemberIntegrationState(str, Enum):
     CONNECTED = "connected"
 
 
-class AdminIntegrationState(str, Enum):
-    """What an admin sees of an integration. ``reason`` says what the setup
-    needs."""
-
-    NEEDS_SETUP = "needs_setup"
-    # Not offered to the company: turned off, or Not available.
-    OFF = "off"
-    # Members can connect it.
-    AVAILABLE = "available"
-    REQUIRED = "required"
-
-
 class IntegrationAvailability(str, Enum):
-    """The company setting that an admin writes. Off is Not available: only
-    the owner, the shares and the groups with their own setting keep it."""
+    """The admin's choice of who gets an integration, for the company or for
+    one group. Off: only the owner, the shares and the groups whose own
+    setting is not off keep it. Available: each member with access can
+    connect it. Required: it is on for each member with access."""
 
     OFF = "off"
     AVAILABLE = "available"
     REQUIRED = "required"
+
+
+POLICY_OF_AVAILABILITY: dict[IntegrationAvailability, PluginInstallationPolicy] = {
+    IntegrationAvailability.OFF: PluginInstallationPolicy.NOT_AVAILABLE,
+    IntegrationAvailability.AVAILABLE: PluginInstallationPolicy.AVAILABLE,
+    IntegrationAvailability.REQUIRED: PluginInstallationPolicy.REQUIRED,
+}
+AVAILABILITY_OF_POLICY = {
+    policy: availability for availability, policy in POLICY_OF_AVAILABILITY.items()
+}
 
 
 class IntegrationAccess(BaseModel):
@@ -359,13 +345,13 @@ class AdminIntegration(BaseModel):
     preset_id: str | None
     auth_mode: IntegrationAuthMode
     auth_method: IntegrationAuthMethod | None
-    installation_policy: PluginInstallationPolicy
     access: IntegrationAccess
     created_by_email: str | None
     action_count: int
-    state: AdminIntegrationState
-    # What the setup needs, when the state is needs_setup.
-    reason: IntegrationStateReason | None
+    # The company setting. It applies when the setup is done.
+    state: IntegrationAvailability
+    # What the setup needs. None when the setup is done.
+    setup_reason: IntegrationStateReason | None
     message: str | None
     organization_status: IntegrationStatus | None
     can_manage: bool
@@ -381,19 +367,19 @@ class IntegrationGroupShare(BaseModel):
 class IntegrationGroupSettingView(BaseModel):
     group_id: int
     group_name: str
-    installation_policy: PluginInstallationPolicy
+    state: IntegrationAvailability
 
 
 class IntegrationGroupSettingChange(BaseModel):
     group_id: int
     # None removes the setting; the group then gets the company setting.
-    installation_policy: IntegrationPolicy | None
+    state: IntegrationAvailability | None
 
 
 class IntegrationAvailabilityUpdate(BaseModel):
-    """Who gets an integration, in one write: the company setting, and the
-    groups to change. A group left out keeps its setting. The write also
-    turns on an integration that an admin turned off."""
+    """Who gets an integration, in one write: the company setting
+    (``state``), and the groups to change. A group left out keeps its
+    setting."""
 
     state: IntegrationAvailability
     group_settings: list[IntegrationGroupSettingChange] = []
@@ -450,18 +436,22 @@ class McpAppView(BaseModel):
     needs_oauth_client: bool
     # Onyx's own client can sign in, so the admin can leave the client out.
     onyx_client_available: bool
-    # The integration of the app that the caller already has, if any.
+    # On the member list, the integration of the app that the caller can
+    # use. On the admin list, the integration of the app of any owner.
     integration_id: int | None
-    # The caller can add the app: a member only an app with no OAuth client
-    # to enter, and only when they have none of it yet.
+    # The caller may add the app for themselves alone: it needs no OAuth
+    # client of an admin, and the caller has no integration of it and is not
+    # outside the groups that an admin gave it to.
     can_add: bool
-    # What the caller gets from the app: the state of its integration, else
-    # not_connected (never_connected) when the caller can add it, else
-    # not_available (not_set_up).
-    access: McpAppAccess
-    # The caller can manage integrations and can set up the app for the
-    # organization.
+    # The caller may set up the app for the organization: the caller manages
+    # integrations for the organization, and no integration of the app
+    # exists.
     can_set_up: bool
+    # What the caller gets from the app: the state of the caller's
+    # integration of it; not_available (no_access) outside the groups that an
+    # admin gave it to; not_connected (never_connected) when the caller can
+    # add it; else not_available (not_set_up).
+    access: McpAppAccess
     # The redirect URI to register with the vendor's OAuth client.
     redirect_uri: str
     console_url: str | None
@@ -486,7 +476,9 @@ class PresetView(BaseModel):
 
 class IntegrationCreate(BaseModel):
     for_organization: bool = False
-    installation_policy: IntegrationPolicy | None = None
+    # The company setting of an organization integration; available when
+    # left out. A personal integration is off: only its owner gets it.
+    state: IntegrationAvailability | None = None
     name: str
     description: str | None = None
     auth_mode: IntegrationAuthMode

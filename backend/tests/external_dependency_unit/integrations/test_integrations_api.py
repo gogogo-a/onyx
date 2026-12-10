@@ -81,7 +81,6 @@ from onyx.integrations.service import check_chat_can_use, load_unloaded_mcp_acti
 from onyx.server.features.integrations import admin_api, api
 from onyx.server.features.integrations.models import (
     ActionGrantsUpdate,
-    AdminIntegrationState,
     ConnectionFieldsRequest,
     CredentialField,
     GraphQLConfigInput,
@@ -106,6 +105,7 @@ from onyx.server.features.tool.models import (
     CustomToolCreate,
     CustomToolUpdate,
     Header,
+    ToolUserPreferences,
 )
 from onyx.utils.encryption import mask_string
 from tests.external_dependency_unit.conftest import MakeTestUser
@@ -211,12 +211,12 @@ def test_create_openapi_makes_integration_tool_and_actions_and_no_plugin(
     assert detail.kind is IntegrationKind.API
     assert detail.shape is IntegrationShape.OPENAPI
     assert detail.credential_fields[0].key == "api_key"
-    assert detail.state is AdminIntegrationState.NEEDS_SETUP
+    assert detail.setup_reason is not None
     assert detail.can_manage is True
     tool = get_openapi_tool_for_integration(detail.id, db_session)
     assert tool is not None and tool.openapi_schema == OPENAPI_SPEC
     assert _plugin_rows(db_session) == plugin_rows
-    assert detail.installation_policy is PluginInstallationPolicy.AVAILABLE
+    assert detail.state is IntegrationAvailability.AVAILABLE
     assert detail.access.shared_with_everyone is True
     actions = {
         action.key: action for action in list_integration_actions(detail.id, db_session)
@@ -1124,8 +1124,7 @@ def test_per_user_key_mcp_without_a_template_needs_setup(
     created.add(integration.id)
 
     view = admin_api.get_integration_admin(integration.id, admin, db_session)
-    assert view.state is AdminIntegrationState.NEEDS_SETUP
-    assert view.reason is IntegrationStateReason.MISSING_HEADER_TEMPLATE
+    assert view.setup_reason is IntegrationStateReason.MISSING_HEADER_TEMPLATE
     assert (
         integration_status(integration, member, db_session).state
         is not ConnectionState.NOT_SET_UP
@@ -1134,7 +1133,7 @@ def test_per_user_key_mcp_without_a_template_needs_setup(
     integration.header_template = {"X-Api-Key": "{api_key}"}
     db_session.commit()
     view = admin_api.get_integration_admin(integration.id, admin, db_session)
-    assert view.state is not AdminIntegrationState.NEEDS_SETUP
+    assert view.setup_reason is None
 
 
 def test_install_setting_is_locked_until_setup_is_finished(
@@ -1144,7 +1143,7 @@ def test_install_setting_is_locked_until_setup_is_finished(
     install setting cannot change. The chosen setting applies after setup."""
     detail = admin_api.create_integration(_openapi_create(), admin, db_session)
     created.add(detail.id)
-    assert detail.state is AdminIntegrationState.NEEDS_SETUP
+    assert detail.setup_reason is not None
     required = IntegrationAvailabilityUpdate(state=IntegrationAvailability.REQUIRED)
 
     with pytest.raises(OnyxError) as error:
@@ -1162,13 +1161,11 @@ def test_install_setting_is_locked_until_setup_is_finished(
         detail.id, ConnectionFieldsRequest(fields={"api_key": "k"}), admin, db_session
     )
     view = admin_api.get_integration_admin(detail.id, admin, db_session)
-    assert view.installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
+    assert view.state is IntegrationAvailability.OFF
     admin_api.set_integration_availability(detail.id, required, admin, db_session)
     assert (
-        admin_api.get_integration_admin(
-            detail.id, admin, db_session
-        ).installation_policy
-        is PluginInstallationPolicy.REQUIRED
+        admin_api.get_integration_admin(detail.id, admin, db_session).state
+        is IntegrationAvailability.REQUIRED
     )
 
 
@@ -1182,8 +1179,8 @@ def test_organization_connection_put_and_delete(
     )
     assert status.state.value == "connected"
     assert (
-        admin_api.get_integration_admin(detail.id, admin, db_session).state
-        is not AdminIntegrationState.NEEDS_SETUP
+        admin_api.get_integration_admin(detail.id, admin, db_session).setup_reason
+        is None
     )
     status = admin_api.delete_organization_connection(detail.id, admin, db_session)
     assert status.state.value == "not_set_up"
@@ -1191,7 +1188,7 @@ def test_organization_connection_put_and_delete(
     view = admin_api.get_integration_admin(detail.id, admin, db_session)
     assert view.organization_status is not None
     assert view.organization_status.reason == "Connect the account of the organization."
-    assert view.reason is IntegrationStateReason.ORGANIZATION_NOT_CONNECTED
+    assert view.setup_reason is IntegrationStateReason.ORGANIZATION_NOT_CONNECTED
 
 
 def test_admin_view_tells_the_admin_to_reconnect_after_a_sign_in_change(
@@ -1371,7 +1368,23 @@ def _unloaded_server(db_session: Session, created: Created) -> Integration:
         tools=(),
     )
     created.add(integration.id)
+    give_access(db_session, [integration])
     return integration
+
+
+def test_a_chat_does_not_continue_with_an_integration_the_user_cannot_use(
+    db_session: Session, admin: User, created: Created
+) -> None:
+    """An admin's Off makes an integration Not available: a connect card's
+    Continue refuses it, whatever its sign-in."""
+    integration = _unloaded_server(db_session, created)
+    integration.installation_policy = PluginInstallationPolicy.NOT_AVAILABLE
+    db_session.commit()
+
+    with pytest.raises(OnyxError) as refused:
+        check_chat_can_use(integration.id, integration.name, admin, db_session)
+
+    assert refused.value.error_code is OnyxErrorCode.INVALID_INPUT
 
 
 def test_a_sign_in_loads_the_actions_of_an_mcp_server_that_has_none(
@@ -2252,6 +2265,34 @@ def test_turning_default_chat_off_makes_the_plugin_available(
         assert integration.installation_policy is policy
 
 
+def test_a_member_cannot_turn_off_a_required_tool(
+    db_session: Session, admin: User, member: User, created: Created
+) -> None:
+    snapshot = tool_api.create_custom_tool(
+        CustomToolCreate(
+            name=f"required-{uuid4().hex[:8]}",
+            description="Required",
+            definition=OPENAPI_SPEC,
+            custom_headers=[],
+            passthrough_auth=False,
+            default_chat_enabled=True,
+        ),
+        db_session,
+        admin,
+    )
+    integration = get_integration_by_kind_row(
+        Integration.tool_id, snapshot.id, db_session
+    )
+    assert integration is not None
+    created.add(integration.id)
+
+    with pytest.raises(OnyxError) as error:
+        tool_api.update_tool_user_preferences(
+            snapshot.id, ToolUserPreferences(enabled_in_chat=False), db_session, member
+        )
+    assert error.value.error_code is OnyxErrorCode.INVALID_INPUT
+
+
 def _linear_create() -> IntegrationCreate:
     return IntegrationCreate(
         for_organization=True,
@@ -3123,7 +3164,7 @@ def test_a_request_cannot_repeat_a_group_or_an_agent_integration() -> None:
     )
     from onyx.server.features.persona.models import PersonaUpsertRequest
 
-    change = IntegrationGroupSettingChange(group_id=1, installation_policy=None)
+    change = IntegrationGroupSettingChange(group_id=1, state=None)
     with pytest.raises(ValidationError):
         IntegrationAvailabilityUpdate(
             state=IntegrationAvailability.AVAILABLE, group_settings=[change, change]

@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 from onyx.db.engine.sql_engine import get_session_with_tenant
 from onyx.db.enums import ApiAppType, IntegrationKind
 from onyx.db.integration import (
-    list_enabled_api_apps,
-    list_enabled_external_apps,
     list_enabled_mcp_server_urls,
+    list_integration_api_apps,
+    list_integration_external_apps,
 )
 from onyx.db.models import ApiApp, ExternalApp
 from onyx.integrations.craft import load_usable_integration_ids
@@ -95,7 +95,7 @@ def load_match_targets(
         target = mcp_match_target(integration_id, server_url)
         if target is not None:
             targets.append(target)
-    for integration_id, api_app in list_enabled_api_apps(
+    for integration_id, api_app in list_integration_api_apps(
         db_session, only_integration_id
     ):
         target = api_app_match_target(integration_id, api_app)
@@ -103,7 +103,7 @@ def load_match_targets(
             targets.append(target)
     targets.extend(
         app_match_target(integration_id, app)
-        for integration_id, app in list_enabled_external_apps(
+        for integration_id, app in list_integration_external_apps(
             db_session, only_integration_id
         )
     )

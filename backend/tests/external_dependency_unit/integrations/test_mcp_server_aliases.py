@@ -520,8 +520,7 @@ def test_a_private_server_lists_each_group_with_access(
                 state=IntegrationAvailability.AVAILABLE,
                 group_settings=[
                     IntegrationGroupSettingChange(
-                        group_id=group.id,
-                        installation_policy=PluginInstallationPolicy.AVAILABLE,
+                        group_id=group.id, state=IntegrationAvailability.AVAILABLE
                     )
                 ],
             ),

@@ -11,7 +11,6 @@ import pytest
 from fastapi.routing import APIRoute
 
 from onyx.server.features.integrations.admin_api import router as admin_router
-from onyx.server.features.integrations.models import AdminIntegrationState
 from tests.integration.common_utils.constants import API_SERVER_URL
 from tests.integration.common_utils.http_client import client
 from tests.integration.common_utils.managers.integration import IntegrationManager
@@ -60,7 +59,7 @@ def test_admin_create_read_update_delete(
     assert detail.shape.value == "openapi"
     assert detail.access.shared_with_everyone is True
     assert detail.action_count == 2
-    assert detail.state is AdminIntegrationState.NEEDS_SETUP
+    assert detail.setup_reason is not None
 
     assert detail.id in {view.id for view in IntegrationManager.list_admin(admin_user)}
     assert IntegrationManager.get_admin(detail.id, admin_user).name == detail.name
@@ -512,10 +511,10 @@ def _enabled_for(user: DATestUser, integration_id: int) -> bool | None:
 def test_integration_switch_and_install_setting(
     admin_user: DATestUser, basic_user: DATestUser, created: list[int]
 ) -> None:
-    # Per-user sign-in needs no organization setup before the install setting.
-    detail = IntegrationManager.create(
-        _openapi_body(auth_mode="individual"), admin_user
-    )
+    # An integration with no sign-in needs no setup before the install setting.
+    body = _openapi_body()
+    body.update(auth_mode="none", auth_method=None, header_template=None)
+    detail = IntegrationManager.create(body, admin_user)
     created.append(detail.id)
     assert _enabled_for(basic_user, detail.id) is False
 
@@ -592,7 +591,7 @@ def test_owner_shares_and_publishes_a_private_integration(
 
     published = client.put(policy_url, json=available, headers=admin_user.headers)
     assert published.status_code == 200, published.text
-    assert published.json()["installation_policy"] == "AVAILABLE"
+    assert published.json()["state"] == "available"
     assert (
         IntegrationManager.get_admin(detail.id, admin_user).access.shared_with_everyone
         is True

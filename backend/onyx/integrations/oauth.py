@@ -29,7 +29,6 @@ from onyx.db.integration import (
     get_integration_by_id,
     lock_integration__no_commit,
 )
-from onyx.db.integration_access import set_integration_preferences__no_commit
 from onyx.db.integration_connection import (
     get_oauth_client,
     upsert_connection__no_commit,
@@ -39,6 +38,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.external_apps.oauth_exchange import exchange_preset_code
 from onyx.external_apps.providers.base import OAuthExternalAppProvider, OAuthFlowSpec
+from onyx.integrations.access import set_member_on__no_commit
 from onyx.integrations.connection_models import (
     ConnectionSecret,
     IntegrationMCPAttempt,
@@ -146,11 +146,6 @@ def _check_may_connect(
     allow Manage actions."""
     if user.is_anonymous:
         raise OnyxError(OnyxErrorCode.UNAUTHENTICATED, "Sign in to Onyx first.")
-    if not integration.enabled:
-        raise OnyxError(
-            OnyxErrorCode.INVALID_INPUT,
-            f"An admin turned off {integration.name}.",
-        )
     if integration.auth_method is not IntegrationAuthMethod.OAUTH2:
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
@@ -542,15 +537,17 @@ def complete_integration_oauth(
 
     if integration.kind is IntegrationKind.MCP:
         _complete_mcp(integration, oauth_client, payload, owner_id, code, db_session)
-    elif oauth_client.provider_mode is IntegrationOAuthProviderMode.PRESET:
-        _complete_preset(integration, oauth_client, payload, owner_id, code, db_session)
     else:
-        _complete_manual(integration, oauth_client, payload, owner_id, code, db_session)
-    if owner_id is not None:
-        # Connect turns the integration on for the user.
-        set_integration_preferences__no_commit(
-            owner_id, [integration.id], True, db_session
-        )
+        if oauth_client.provider_mode is IntegrationOAuthProviderMode.PRESET:
+            _complete_preset(
+                integration, oauth_client, payload, owner_id, code, db_session
+            )
+        else:
+            _complete_manual(
+                integration, oauth_client, payload, owner_id, code, db_session
+            )
+        if owner_id is not None:
+            set_member_on__no_commit(owner_id, integration, True, db_session)
         db_session.commit()
     return IntegrationOAuthCallbackResult(
         integration_id=integration.id,
@@ -681,7 +678,6 @@ def _complete_manual(
         ),
         granted_scopes=scope.split() if isinstance(scope, str) and scope else None,
     )
-    db_session.commit()
 
 
 def _complete_preset(
@@ -715,7 +711,6 @@ def _complete_preset(
         expires_at=expires_at,
         granted_scopes=grant.granted_scopes,
     )
-    db_session.commit()
 
 
 def _complete_mcp(
@@ -741,6 +736,15 @@ def _complete_mcp(
         expected_client_information_fingerprint=mcp.client_information_fingerprint,
         check_settings_unchanged=lambda session: _lock_and_check_settings_unchanged(
             integration.id, payload, session
+        ),
+        after_authorization=(
+            (
+                lambda session: set_member_on__no_commit(
+                    owner_id, integration, True, session
+                )
+            )
+            if owner_id is not None
+            else None
         ),
     )
     provider: OnyxOAuthClientProvider = make_integration_oauth_provider(server, storage)

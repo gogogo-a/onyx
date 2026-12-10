@@ -93,6 +93,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.external_apps.providers.base import OAuthExternalAppProvider
 from onyx.external_apps.providers.registry import get_onyx_managed_provider
+from onyx.integrations.access import set_member_on__no_commit
 from onyx.integrations.actions import (
     count_actions,
     integration_actions,
@@ -171,10 +172,11 @@ from onyx.integrations.presets import (
     get_preset,
 )
 from onyx.server.features.integrations.models import (
+    AVAILABILITY_OF_POLICY,
+    POLICY_OF_AVAILABILITY,
     ActionGrantsResponse,
     AdminIntegration,
     AdminIntegrationDetail,
-    AdminIntegrationState,
     AgentIntegrationOption,
     CredentialField,
     CustomConfigView,
@@ -184,6 +186,7 @@ from onyx.server.features.integrations.models import (
     IntegrationActionsResponse,
     IntegrationActionsUpdate,
     IntegrationActionView,
+    IntegrationAvailability,
     IntegrationConfigInput,
     IntegrationConfigView,
     IntegrationCreate,
@@ -488,32 +491,63 @@ def _preset_view(preset: Preset) -> PresetView:
     )
 
 
+def _app_integrations(
+    user: User, db_session: Session
+) -> tuple[
+    dict[int, UserIntegrationState],
+    dict[str, Integration],
+    dict[str, Integration],
+    set[str],
+]:
+    """The user's states, then for each catalog app: the first integration
+    of any owner, the first one that the user can use, and whether the user
+    is outside the groups that an admin gave an integration of it to."""
+    states = _integration_states(user, db_session)
+    limited = set(group_limited_integration_ids(user.id, db_session))
+    of_any: dict[str, Integration] = {}
+    usable: dict[str, Integration] = {}
+    outside: set[str] = set()
+    for integration in list_mcp_app_integrations(db_session):
+        key = str(integration.mcp_app)
+        of_any.setdefault(key, integration)
+        if integration.id in states:
+            usable.setdefault(key, integration)
+        elif integration.id in limited:
+            outside.add(key)
+    return states, of_any, usable, outside
+
+
 def mcp_app_views(
     user: User, db_session: Session, *, for_admin: bool
 ) -> list[McpAppView]:
-    """The MCP apps of the catalog, with the integration of each that the
-    user already has. A member can add an app with no OAuth client to enter;
-    an admin can add any app that the organization does not have yet."""
-    states = _integration_states(user, db_session)
-    integrations: dict[str, Integration] = {}
-    for integration in list_mcp_app_integrations(list(states), db_session):
-        integrations.setdefault(str(integration.mcp_app), integration)
-    statuses = integration_statuses(list(integrations.values()), user, db_session)
+    """The MCP apps of the catalog, with the caller's state of each. The
+    member list gives the integration that the caller can use; the admin
+    list gives the integration of any owner, so that no app is set up twice."""
+    states, of_any, usable, outside = _app_integrations(user, db_session)
+    statuses = integration_statuses(list(usable.values()), user, db_session)
     manages = has_global_permission(user, Permission.MANAGE_ACTIONS)
     views: list[McpAppView] = []
     for app in sorted(MCP_APPS.values(), key=lambda app: app.name):
-        integration = integrations.get(app.key)
-        integration_id = integration.id if integration is not None else None
+        integration = usable.get(app.key)
+        can_add = (
+            integration is None
+            and app.key not in outside
+            and not app.needs_oauth_client
+        )
         if integration is not None:
             state, reason, _ = member_state(
                 states[integration.id], integration, statuses[integration.id]
             )
-        elif not app.needs_oauth_client:
+        elif app.key in outside:
+            state = MemberIntegrationState.NOT_AVAILABLE
+            reason = IntegrationStateReason.NO_ACCESS
+        elif can_add:
             state = MemberIntegrationState.NOT_CONNECTED
             reason = IntegrationStateReason.NEVER_CONNECTED
         else:
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NOT_SET_UP
+        shown = of_any.get(app.key) if for_admin else integration
         onyx = onyx_client(app) is not None
         views.append(
             McpAppView(
@@ -522,11 +556,10 @@ def mcp_app_views(
                 description=app.description,
                 needs_oauth_client=app.needs_oauth_client,
                 onyx_client_available=onyx,
-                integration_id=integration_id,
-                can_add=integration_id is None
-                and (for_admin or not app.needs_oauth_client),
+                integration_id=shown.id if shown is not None else None,
+                can_add=can_add,
+                can_set_up=manages and app.key not in of_any,
                 access=McpAppAccess(state=state, reason=reason),
-                can_set_up=manages and integration_id is None,
                 redirect_uri=mcp_oauth_redirect_uri(),
                 console_url=app.setup.console_url,
                 setup_steps=list(app.setup.steps),
@@ -554,21 +587,23 @@ def add_member_mcp_app__no_commit(
     user: User, app_key: str, db_session: Session
 ) -> Integration:
     """A private integration of a catalog MCP app for one member. Only an
-    app that registers its client at sign-in, with no admin setup, and only
-    when the member has no integration of it yet."""
+    app that registers its client at sign-in, with no admin setup, only when
+    the member has no integration of it yet, and not when an admin gave it
+    to groups that the member is not in."""
     app = _mcp_app_or_400(app_key)
     if app.needs_oauth_client:
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT, f"Ask your admin to set up {app.name}."
         )
-    if any(
-        integration.mcp_app == app.key
-        for integration in list_mcp_app_integrations(
-            list(_integration_states(user, db_session)), db_session
-        )
-    ):
+    _, _, usable, outside = _app_integrations(user, db_session)
+    if app.key in usable:
         raise OnyxError(
             OnyxErrorCode.CONFLICT, f"You already have {app.name}. Connect it."
+        )
+    if app.key in outside:
+        raise OnyxError(
+            OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
+            f"Your admin gave {app.name} to other groups. Ask your admin for access.",
         )
     return create_integration__no_commit(
         user,
@@ -1561,7 +1596,7 @@ def create_integration__no_commit(
         description=request.description,
         owner_user_id=user.id,
         installation_policy=(
-            (request.installation_policy or PluginInstallationPolicy.AVAILABLE)
+            POLICY_OF_AVAILABILITY[request.state or IntegrationAvailability.AVAILABLE]
             if request.for_organization
             else PluginInstallationPolicy.NOT_AVAILABLE
         ),
@@ -1978,12 +2013,6 @@ def member_state(
             IntegrationStateReason.NO_ACCESS,
             None,
         )
-    if not integration.enabled:
-        return (
-            MemberIntegrationState.NOT_AVAILABLE,
-            IntegrationStateReason.TURNED_OFF_BY_ADMIN,
-            None,
-        )
     problem = _setup_problem(integration, status)
     if problem is not None:
         return MemberIntegrationState.NOT_AVAILABLE, problem, None
@@ -2204,18 +2233,15 @@ def _admin_state(
     organization: IntegrationStatus,
     oauth_client: IntegrationOAuthClient | None,
     servers: Sequence[MCPServer],
-) -> tuple[AdminIntegrationState, IntegrationStateReason | None, str | None]:
-    """The state of an integration for admins, what its setup needs, and the
-    service's own words."""
+) -> tuple[IntegrationAvailability, IntegrationStateReason | None, str | None]:
+    """The company setting of an integration for admins, what its setup
+    needs, and the service's own words."""
+    state = AVAILABILITY_OF_POLICY[integration.installation_policy]
     problem = _setup_problem(integration, organization)
     if problem is IntegrationStateReason.NOT_SET_UP:
-        return (
-            AdminIntegrationState.NEEDS_SETUP,
-            _setup_reason(integration, oauth_client)[0],
-            None,
-        )
+        return state, _setup_reason(integration, oauth_client)[0], None
     if problem is not None:
-        return AdminIntegrationState.NEEDS_SETUP, problem, organization.reason
+        return state, problem, organization.reason
     app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
     onyx = app is not None and uses_onyx_client(
         app, read_oauth_client(oauth_client).client_id if oauth_client else None
@@ -2226,19 +2252,8 @@ def _admin_state(
         and not product_allowed(product, onyx)
         for server in servers
     ):
-        return (
-            AdminIntegrationState.NEEDS_SETUP,
-            IntegrationStateReason.NEEDS_OWN_CLIENT,
-            None,
-        )
-    if (
-        not integration.enabled
-        or integration.installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
-    ):
-        return AdminIntegrationState.OFF, None, None
-    if integration.installation_policy is PluginInstallationPolicy.REQUIRED:
-        return AdminIntegrationState.REQUIRED, None, None
-    return AdminIntegrationState.AVAILABLE, None, None
+        return state, IntegrationStateReason.NEEDS_OWN_CLIENT, None
+    return state, None, None
 
 
 def _admin_views(
@@ -2291,12 +2306,11 @@ def _admin_views(
                 preset_id=preset_id,
                 auth_mode=integration.auth_mode,
                 auth_method=integration.auth_method,
-                installation_policy=integration.installation_policy,
                 access=access[integration.id],
                 created_by_email=owner_emails.get(integration.id),
                 action_count=action_counts[integration.id],
                 state=state,
-                reason=reason,
+                setup_reason=reason,
                 message=message,
                 organization_status=(
                     statuses[integration.id]
@@ -2500,7 +2514,11 @@ def admin_detail(
             else _oauth_client_view(get_oauth_client(db_session, integration.id))
         ),
         group_settings=[
-            IntegrationGroupSettingView(**setting.model_dump())
+            IntegrationGroupSettingView(
+                group_id=setting.group_id,
+                group_name=setting.group_name,
+                state=AVAILABILITY_OF_POLICY[setting.installation_policy],
+            )
             for setting in load_integration_group_settings(integration.id, db_session)
         ],
         group_shares=[
@@ -2573,10 +2591,7 @@ def save_connection_fields__no_commit(
     )
     connect_with_fields__no_commit(integration, user, fields, db_session)
     if user is not None:
-        # Connect turns the integration on for the user.
-        set_integration_preferences__no_commit(
-            user.id, [integration.id], True, db_session
-        )
+        set_member_on__no_commit(user.id, integration, True, db_session)
 
 
 def set_admin_actions__no_commit(
@@ -2740,8 +2755,8 @@ def check_chat_can_use(
     integration = get_integration_by_id(integration_id, db_session)
     if (
         integration is None
-        # An admin turned it off: no chat gets its tools, whatever its sign-in.
-        or not integration.enabled
+        # An admin made it Not available: no chat gets its tools.
+        or not load_user_integration_states([user.id], db_session, [integration_id])
         or isinstance(
             resolve_call_credentials(integration, user, db_session), ConnectionProblem
         )
@@ -2854,9 +2869,8 @@ def _member_views(
 def list_member_integrations(
     user: User, db_session: Session
 ) -> list[MemberIntegration]:
-    """Each integration the user has access to, also one that an admin
-    turned off (``access.state`` is ``turned_off``), and each one an admin
-    made available only to groups the user is not in (``no_access``)."""
+    """Each integration the user has access to, and each one an admin made
+    available only to groups the user is not in (``no_access``)."""
     states = _integration_states(user, db_session)
     return _member_views(
         user,
@@ -3025,17 +3039,14 @@ def set_action_grants__no_commit(
 
 
 def agent_catalog(user: User, db_session: Session) -> list[AgentIntegrationOption]:
-    """Each integration that the user has access to and that an admin did
-    not turn off, in name order."""
-    enabled = [
-        integration
-        for integration in list_integrations_by_ids(
-            list(_integration_states(user, db_session)), db_session
-        )
-        if integration.enabled
-    ]
-    shapes = _shapes(enabled, _external_apps(enabled, db_session), skip_unknown=True)
-    integrations = [i for i in enabled if i.id in shapes]
+    """Each integration that the user has access to, in name order."""
+    accessible = list_integrations_by_ids(
+        list(_integration_states(user, db_session)), db_session
+    )
+    shapes = _shapes(
+        accessible, _external_apps(accessible, db_session), skip_unknown=True
+    )
+    integrations = [i for i in accessible if i.id in shapes]
     integration_ids = [integration.id for integration in integrations]
     actions = integration_actions_by_id(integration_ids, db_session)
     admin_rows = list_admin_policy_rows(db_session, integration_ids)

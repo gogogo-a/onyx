@@ -32,7 +32,6 @@ from onyx.db.integration import (
 )
 from onyx.db.integration_access import (
     load_user_integration_states,
-    set_integration_preferences__no_commit,
 )
 from onyx.db.integration_connection import (
     get_connection,
@@ -43,6 +42,7 @@ from onyx.db.models import ApiApp, Integration, IntegrationConnection, Tool, Use
 from onyx.db.tools import get_tools, get_tools_by_ids
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
+from onyx.integrations.access import set_member_on__no_commit
 from onyx.integrations.connection_models import (
     ConnectionSecret,
     literal_header_value,
@@ -264,7 +264,7 @@ def _alias_snapshot(
         ),
         oauth_config_id=None,
         oauth_config_name=None,
-        enabled=integration.enabled,
+        enabled=True,
         default_chat_enabled=integration.installation_policy
         is PluginInstallationPolicy.REQUIRED,
         integration_id=integration.id,
@@ -457,8 +457,6 @@ def _openapi_snapshots(
         can_manage = manages_integration(user, integration)
         if state is None and not (include_managed and can_manage):
             continue
-        if not include_managed and not integration.enabled:
-            continue
         if tool.mcp_server_id is not None:
             snapshot = ToolSnapshot.from_model(tool, integration_id=integration.id)
         else:
@@ -540,9 +538,7 @@ def update_tool_user_preferences(
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS, "Plugin is not available"
         )
-    set_integration_preferences__no_commit(
-        user.id, [integration.id], request.enabled_in_chat, db_session
-    )
+    set_member_on__no_commit(user.id, integration, request.enabled_in_chat, db_session)
     db_session.commit()
     return ToolUserPreferences(enabled_in_chat=request.enabled_in_chat)
 

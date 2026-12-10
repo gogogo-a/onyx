@@ -25,7 +25,7 @@ from onyx.integrations.models import ActionSettings, LinkValue
 from onyx.integrations.policy import agent_link_settings_by_integration
 from onyx.server.features.integrations import admin_api, api
 from onyx.server.features.integrations.models import (
-    AdminIntegrationState,
+    AVAILABILITY_OF_POLICY,
     ConnectionFieldsRequest,
     IntegrationAccess,
     IntegrationAvailability,
@@ -156,13 +156,6 @@ def _set_enabled(
     ).access
 
 
-_AVAILABILITY_OF_POLICY = {
-    PluginInstallationPolicy.NOT_AVAILABLE: IntegrationAvailability.OFF,
-    PluginInstallationPolicy.AVAILABLE: IntegrationAvailability.AVAILABLE,
-    PluginInstallationPolicy.REQUIRED: IntegrationAvailability.REQUIRED,
-}
-
-
 def _set_policy(
     admin: User,
     integration_id: int,
@@ -171,7 +164,7 @@ def _set_policy(
 ) -> None:
     admin_api.set_integration_availability(
         integration_id,
-        IntegrationAvailabilityUpdate(state=_AVAILABILITY_OF_POLICY[policy]),
+        IntegrationAvailabilityUpdate(state=AVAILABILITY_OF_POLICY[policy]),
         admin,
         db_session,
     )
@@ -402,7 +395,7 @@ def test_a_row_gives_each_member_state(
     assert private.access.is_owner is False
     assert private.access.shared_with_everyone is False
     assert private.access.owner_email == scoped.email
-    assert private.installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
+    assert private.state is IntegrationAvailability.OFF
     assert admin_rows[needs_key].access.shared_with_everyone is True
     assert admin_rows[needs_key].access.is_owner is True
     owner_rows = {
@@ -463,11 +456,22 @@ def test_connect_and_disconnect_turn_an_integration_on_and_off(
     )
     assert disconnected.status.state is not ConnectionState.CONNECTED
 
-    _set_policy(admin, no_sign_in, PluginInstallationPolicy.REQUIRED, db_session)
-    assert (
-        _status(lambda: api.delete_member_connection(no_sign_in, member, db_session))
-        == 400
-    )
+    # An individual sign-in connects through its own sign-in.
+    assert _status(lambda: _set_enabled(member, individual, True, db_session)) == 400
+
+    # Required cannot go off, for either sign-in.
+    for integration_id in (no_sign_in, individual):
+        _set_policy(
+            admin, integration_id, PluginInstallationPolicy.REQUIRED, db_session
+        )
+        assert (
+            _status(
+                lambda integration_id=integration_id: api.delete_member_connection(
+                    integration_id, member, db_session
+                )
+            )
+            == 400
+        )
 
 
 def test_one_availability_write_sets_who_gets_an_integration(
@@ -477,8 +481,6 @@ def test_one_availability_write_sets_who_gets_an_integration(
     created: list[int],
 ) -> None:
     integration_id = _create(admin, db_session, created, for_organization=True)
-    db_session.get_one(Integration, integration_id).enabled = False
-    db_session.commit()
 
     detail = admin_api.set_integration_availability(
         integration_id,
@@ -486,8 +488,7 @@ def test_one_availability_write_sets_who_gets_an_integration(
             state=IntegrationAvailability.REQUIRED,
             group_settings=[
                 IntegrationGroupSettingChange(
-                    group_id=group.id,
-                    installation_policy=PluginInstallationPolicy.AVAILABLE,
+                    group_id=group.id, state=IntegrationAvailability.AVAILABLE
                 )
             ],
         ),
@@ -495,9 +496,9 @@ def test_one_availability_write_sets_who_gets_an_integration(
         db_session,
     )
 
-    assert detail.state is AdminIntegrationState.REQUIRED
-    assert [(s.group_id, s.installation_policy) for s in detail.group_settings] == [
-        (group.id, PluginInstallationPolicy.AVAILABLE)
+    assert detail.state is IntegrationAvailability.REQUIRED
+    assert [(s.group_id, s.state) for s in detail.group_settings] == [
+        (group.id, IntegrationAvailability.AVAILABLE)
     ]
     detail = admin_api.set_integration_availability(
         integration_id,
@@ -505,8 +506,21 @@ def test_one_availability_write_sets_who_gets_an_integration(
         admin,
         db_session,
     )
-    assert detail.state is AdminIntegrationState.OFF
+    assert detail.state is IntegrationAvailability.OFF
     assert len(detail.group_settings) == 1
+
+
+def test_saving_off_again_gives_no_one_access(
+    db_session: Session, admin: User, member: User, created: list[int]
+) -> None:
+    integration_id = _create(admin, db_session, created, for_organization=True)
+    assert _member_state(member, integration_id, db_session) is not None
+
+    for _ in range(2):
+        _set_policy(
+            admin, integration_id, PluginInstallationPolicy.NOT_AVAILABLE, db_session
+        )
+        assert _member_state(member, integration_id, db_session) is None
 
 
 def test_admin_sets_each_install_setting(
@@ -521,21 +535,13 @@ def test_admin_sets_each_install_setting(
         admin, integration_id, PluginInstallationPolicy.NOT_AVAILABLE, db_session
     )
     assert _enabled_in_member_list(member, integration_id, db_session) is None
-    for policy in _AVAILABILITY_OF_POLICY:
+    for policy in AVAILABILITY_OF_POLICY:
         _set_policy(admin, integration_id, policy, db_session)
         assert _installation_policy(db_session, integration_id) is policy
+    # An integration has no Default setting.
     with pytest.raises(ValueError):
-        IntegrationGroupSettingChange(
-            group_id=1, installation_policy=PluginInstallationPolicy.DEFAULT
-        )
-    with pytest.raises(ValueError):
-        IntegrationCreate.model_validate(
-            {
-                "name": "Weather",
-                "auth_mode": "none",
-                "installation_policy": "DEFAULT",
-                "config": {"shape": "openapi", "openapi_document": "{}"},
-            }
+        IntegrationGroupSettingChange.model_validate(
+            {"group_id": 1, "state": "DEFAULT"}
         )
 
 
@@ -672,12 +678,15 @@ def _set_group_setting(
     admin_api.set_integration_availability(
         integration_id,
         IntegrationAvailabilityUpdate(
-            state=_AVAILABILITY_OF_POLICY[
+            state=AVAILABILITY_OF_POLICY[
                 _installation_policy(db_session, integration_id)
             ],
             group_settings=[
                 IntegrationGroupSettingChange(
-                    group_id=group_id, installation_policy=policy
+                    group_id=group_id,
+                    state=AVAILABILITY_OF_POLICY[policy]
+                    if policy is not None
+                    else None,
                 )
             ],
         ),
@@ -709,10 +718,9 @@ def test_a_group_setting_gives_the_group_access_and_others_see_no_access(
         admin, integration_id, group.id, PluginInstallationPolicy.AVAILABLE, db_session
     )
     detail = admin_api.get_integration_admin(integration_id, admin, db_session)
-    assert [
-        (setting.group_id, setting.installation_policy)
-        for setting in detail.group_settings
-    ] == [(group.id, PluginInstallationPolicy.AVAILABLE)]
+    assert [(setting.group_id, setting.state) for setting in detail.group_settings] == [
+        (group.id, IntegrationAvailability.AVAILABLE)
+    ]
     assert (
         _member_state(member, integration_id, db_session)
         is MemberIntegrationState.NOT_CONNECTED
