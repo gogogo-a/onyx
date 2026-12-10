@@ -817,7 +817,7 @@ def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
         db_session.commit()
 
 
-def test_a_members_own_copy_of_an_app_is_not_set_up_again(
+def test_a_members_own_copy_does_not_block_the_organization_setup(
     db_session: Session,
     admin: User,
     make_test_user: MakeTestUser,
@@ -830,16 +830,44 @@ def test_a_members_own_copy_of_an_app_is_not_set_up_again(
         key,
         mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
     )
+
+    def view(user: User, *, for_admin: bool) -> McpAppView:
+        (found,) = [
+            v
+            for v in mcp_app_views(user, db_session, for_admin=for_admin)
+            if v.key == key
+        ]
+        return found
+
     own = add_member_mcp_app__no_commit(member, key, db_session)
     db_session.commit()
+    organization: Integration | None = None
     try:
-        (shown,) = [
-            v for v in mcp_app_views(admin, db_session, for_admin=True) if v.key == key
-        ]
-        assert (shown.integration_id, shown.can_set_up) == (own.id, False)
+        shown = view(admin, for_admin=True)
+        assert (shown.integration_id, shown.can_set_up) == (None, True)
+
+        organization = create_integration__no_commit(
+            admin,
+            IntegrationCreate(
+                for_organization=True,
+                name="Probe",
+                auth_mode=IntegrationAuthMode.INDIVIDUAL,
+                auth_method=IntegrationAuthMethod.OAUTH2,
+                config=McpServerConfigInput(mcp_app=key),
+            ),
+            db_session,
+        )
+        db_session.commit()
+        shown = view(admin, for_admin=True)
+        assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
+        # The member keeps the personal copy.
+        assert view(member, for_admin=False).integration_id == own.id
     finally:
         db_session.rollback()
-        delete_integrations(db_session, [own.id])
+        delete_integrations(
+            db_session,
+            [own.id, *([organization.id] if organization is not None else [])],
+        )
 
 
 def test_a_member_app_state_comes_from_the_members_integration(

@@ -179,9 +179,12 @@ and no_access outside the groups that an admin gave an integration of it to
 (`group_limited_integration_ids`); not_connected and never_connected when the
 caller can add it; else not_available and not_set_up), `can_add` (the caller
 may add it for themselves alone) and `can_set_up` (a global action manager
-may set it up for the organization: no integration of the app exists, of any
-owner, also one that is off). The admin list gives the integration of the app
-of any owner. A member can add an app with `needs_oauth_client` false for
+may set it up for the organization: the app has no organization integration).
+An integration is the organization's when it reaches people beyond its owner
+(`organization_integration_ids`) or its owner is a global action manager, as
+an app that an admin turned off. A member's personal copy is not, and it stays
+after an organization setup. The admin list gives the organization's
+integration of the app. A member can add an app with `needs_oauth_client` false for
 themselves (`POST /integrations/mcp-apps/{app_key}`), not when an admin gave it
 to other groups. The member view of an app has no
 `server_url`: its products are its servers. An app signs in in DISCOVERY mode:

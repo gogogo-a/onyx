@@ -53,6 +53,7 @@ from onyx.db.integration import (
     list_mcp_servers_by_integration,
     lock_integration,
     lock_integration__no_commit,
+    organization_integration_ids,
     rename_kind_row__no_commit,
     replace_integration_actions__no_commit,
     set_integration_description_if_empty__no_commit,
@@ -500,21 +501,42 @@ def _app_integrations(
     set[str],
 ]:
     """The user's states, then for each catalog app: the first integration
-    of any owner, the first one that the user can use, and whether the user
-    is outside the groups that an admin gave an integration of it to."""
+    of the organization, the first one that the user can use, and whether the
+    user is outside the groups that an admin gave an integration of it to.
+    An integration is the organization's when it reaches people beyond its
+    owner, or when its owner manages integrations for the organization, as
+    one that an admin turned off. A member's personal copy is not."""
     states = _integration_states(user, db_session)
     limited = set(group_limited_integration_ids(user.id, db_session))
-    of_any: dict[str, Integration] = {}
+    integrations = list_mcp_app_integrations(db_session)
+    offered = organization_integration_ids(db_session)
+    managers = {
+        owner.id
+        for owner in fetch_users_by_ids(
+            db_session,
+            list(
+                {
+                    integration.owner_user_id
+                    for integration in integrations
+                    if integration.id not in offered
+                    and integration.owner_user_id is not None
+                }
+            ),
+        )
+        if has_global_permission(owner, Permission.MANAGE_ACTIONS)
+    }
+    of_organization: dict[str, Integration] = {}
     usable: dict[str, Integration] = {}
     outside: set[str] = set()
-    for integration in list_mcp_app_integrations(db_session):
+    for integration in integrations:
         key = str(integration.mcp_app)
-        of_any.setdefault(key, integration)
+        if integration.id in offered or integration.owner_user_id in managers:
+            of_organization.setdefault(key, integration)
         if integration.id in states:
             usable.setdefault(key, integration)
         elif integration.id in limited:
             outside.add(key)
-    return states, of_any, usable, outside
+    return states, of_organization, usable, outside
 
 
 def mcp_app_views(
@@ -522,8 +544,9 @@ def mcp_app_views(
 ) -> list[McpAppView]:
     """The MCP apps of the catalog, with the caller's state of each. The
     member list gives the integration that the caller can use; the admin
-    list gives the integration of any owner, so that no app is set up twice."""
-    states, of_any, usable, outside = _app_integrations(user, db_session)
+    list gives the organization's integration, so that no app is set up for
+    the organization twice."""
+    states, of_organization, usable, outside = _app_integrations(user, db_session)
     statuses = integration_statuses(list(usable.values()), user, db_session)
     manages = has_global_permission(user, Permission.MANAGE_ACTIONS)
     views: list[McpAppView] = []
@@ -547,7 +570,7 @@ def mcp_app_views(
         else:
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NOT_SET_UP
-        shown = of_any.get(app.key) if for_admin else integration
+        shown = of_organization.get(app.key) if for_admin else integration
         onyx = onyx_client(app) is not None
         views.append(
             McpAppView(
@@ -558,7 +581,7 @@ def mcp_app_views(
                 onyx_client_available=onyx,
                 integration_id=shown.id if shown is not None else None,
                 can_add=can_add,
-                can_set_up=manages and app.key not in of_any,
+                can_set_up=manages and app.key not in of_organization,
                 access=McpAppAccess(state=state, reason=reason),
                 redirect_uri=mcp_oauth_redirect_uri(),
                 console_url=app.setup.console_url,
