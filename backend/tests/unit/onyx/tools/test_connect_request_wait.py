@@ -326,6 +326,7 @@ def _mcp_tool(own_sign_in: bool) -> MCPTool:
         namespace_description=None,
         server_url="https://mcp.example/mcp",
         transport=None,
+        action_key="get_me",
         tool_name="get_me",
         tool_description="Get the user",
         tool_definition={},

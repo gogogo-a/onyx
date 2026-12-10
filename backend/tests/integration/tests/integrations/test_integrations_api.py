@@ -11,6 +11,7 @@ import pytest
 from fastapi.routing import APIRoute
 
 from onyx.server.features.integrations.admin_api import router as admin_router
+from onyx.server.features.integrations.models import AdminIntegrationState
 from tests.integration.common_utils.constants import API_SERVER_URL
 from tests.integration.common_utils.http_client import client
 from tests.integration.common_utils.managers.integration import IntegrationManager
@@ -59,7 +60,7 @@ def test_admin_create_read_update_delete(
     assert detail.shape.value == "openapi"
     assert detail.access.shared_with_everyone is True
     assert detail.action_count == 2
-    assert detail.needs_setup is True
+    assert detail.state is AdminIntegrationState.NEEDS_SETUP
 
     assert detail.id in {view.id for view in IntegrationManager.list_admin(admin_user)}
     assert IntegrationManager.get_admin(detail.id, admin_user).name == detail.name

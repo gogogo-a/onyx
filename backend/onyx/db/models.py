@@ -6395,14 +6395,12 @@ class Integration(Base):
     extra_server_urls: Mapped[list[str]] = mapped_column(
         postgresql.ARRAY(String), nullable=False, default=list, server_default="{}"
     )
-    # The row of its kind that holds the settings: exactly one is set, and it
-    # matches kind. Deleting that row deletes the integration.
-    mcp_server_id: Mapped[int | None] = mapped_column(
-        Integer,
-        ForeignKey("mcp_server.id", ondelete="CASCADE"),
-        nullable=True,
-        unique=True,
-    )
+    # The catalog MCP app (onyx/integrations/mcp_app_catalog.json) that made
+    # the integration's servers; None for a server that an admin added by URL.
+    mcp_app: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The API row of its kind that holds the settings. Deleting that row
+    # deletes the integration. The settings of an MCP integration are its
+    # mcp_server rows, which point at it.
     external_app_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("external_app.id", ondelete="CASCADE"),
@@ -6450,12 +6448,10 @@ class Integration(Base):
         # REST app has both tool_id and api_app_id; a GraphQL app has only
         # api_app_id.
         CheckConstraint(
-            "num_nonnulls(mcp_server_id, external_app_id, "
-            "coalesce(tool_id, api_app_id)) = 1",
-            name="ck_integration_single_kind_row",
-        ),
-        CheckConstraint(
-            "(kind = 'mcp') = (mcp_server_id IS NOT NULL)",
+            "CASE WHEN kind = 'mcp' "
+            "THEN num_nonnulls(external_app_id, tool_id, api_app_id) = 0 "
+            "ELSE num_nonnulls(external_app_id, coalesce(tool_id, api_app_id)) = 1 "
+            "END",
             name="ck_integration_kind_row",
         ),
         CheckConstraint("kind IN ('mcp', 'api')", name="ck_integration_kind"),
@@ -6565,6 +6561,17 @@ class IntegrationAction(Base):
 
     integration: Mapped["Integration"] = relationship(
         "Integration", back_populates="actions"
+    )
+    # The MCP server of the tool, for an action of an MCP integration.
+    mcp_server_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "mcp_server.id",
+            ondelete="CASCADE",
+            name="fk_integration_action_mcp_server",
+        ),
+        nullable=True,
+        index=True,
     )
 
     __table_args__ = (
@@ -7907,6 +7914,23 @@ class MCPServer(Base):
     __tablename__ = "mcp_server"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # The integration that the server serves. An integration can have many
+    # servers, which share its sign-in.
+    integration_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey(
+            "integration.id", ondelete="CASCADE", name="fk_mcp_server_integration"
+        ),
+        nullable=False,
+        index=True,
+    )
+    # Off: the server gives no tools and no scopes to its integration.
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # The catalog product that made the row; None for a server that an admin
+    # added by URL.
+    product_key: Mapped[str | None] = mapped_column(String, nullable=True)
     # Owner email of user who configured this server
     owner: Mapped[str] = mapped_column(String, nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
@@ -8020,6 +8044,15 @@ class MCPServer(Base):
         "UserGroup",
         secondary="mcp_server__user_group",
         back_populates="accessible_mcp_servers",
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_mcp_server_integration_product",
+            "integration_id",
+            "product_key",
+            unique=True,
+        ),
     )
 
 

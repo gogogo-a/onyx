@@ -1,0 +1,185 @@
+"""The catalog of MCP apps: the vendor MCP servers that an admin can add in a
+few clicks. It holds only what no server publishes: the products and their
+default URLs, the setup steps of the vendor's console, and which products
+Onyx's own client serves. The servers publish their sign-in: Onyx discovers
+the OAuth endpoints, the client registration and the scopes at sign-in.
+
+The catalog is a data file, ``mcp_app_catalog.json``, next to this module."""
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, field_validator
+from sqlalchemy.orm import Session
+
+from onyx.configs.app_configs import (
+    MCP_APP_GITHUB_CLIENT_ID,
+    MCP_APP_GITHUB_CLIENT_SECRET,
+    MCP_APP_GOOGLE_CLIENT_ID,
+    MCP_APP_GOOGLE_CLIENT_SECRET,
+    MCP_APP_HUBSPOT_CLIENT_ID,
+    MCP_APP_HUBSPOT_CLIENT_SECRET,
+    MCP_APP_SLACK_CLIENT_ID,
+    MCP_APP_SLACK_CLIENT_SECRET,
+)
+from onyx.db.integration import list_mcp_servers
+from onyx.db.models import Integration, MCPServer
+from onyx.integrations.models import MCP_PRODUCT_SEPARATOR, McpEndpoint, McpServerConfig
+from shared_configs.configs import MULTI_TENANT
+
+
+class McpAppSetupStep(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    url: str | None = None
+
+
+class McpAppSetup(BaseModel):
+    """What an admin does in the vendor's console before the first sign-in."""
+
+    model_config = ConfigDict(frozen=True)
+
+    console_url: str | None = None
+    steps: tuple[McpAppSetupStep, ...] = ()
+    apis_to_enable: tuple[str, ...] = ()
+    enable_command: str | None = None
+
+
+class McpAppProduct(BaseModel):
+    """One MCP server of an app."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: str
+    name: str
+    url: str
+    default_on: bool = True
+    # Onyx's own client serves the product. A curated choice: a product off
+    # this list needs the organization's own client.
+    onyx_client: bool = False
+
+    @field_validator("key")
+    @classmethod
+    def _key_has_no_separator(cls, key: str) -> str:
+        if not key or MCP_PRODUCT_SEPARATOR in key:
+            raise ValueError(f"Product key {key!r} is empty or holds the separator")
+        return key
+
+
+class McpApp(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    key: str
+    name: str
+    description: str
+    # Names the Onyx client of the vendor, for cloud.
+    vendor: str
+    # The issuer of the vendor's authorization server. Onyx's own client
+    # signs in only there, so its secret never goes to another server.
+    authorization_server: str | None = None
+    # The scopes that Onyx's own client is approved for. None: Onyx's client
+    # does not serve the app.
+    onyx_client_scopes: tuple[str, ...] | None = None
+    # The vendor gives no automatic client registration, so the admin
+    # creates a client in the vendor's console and enters it.
+    needs_oauth_client: bool
+    setup: McpAppSetup = McpAppSetup()
+    products: tuple[McpAppProduct, ...]
+
+    @field_validator("products")
+    @classmethod
+    def _unique_products(
+        cls, products: tuple[McpAppProduct, ...]
+    ) -> tuple[McpAppProduct, ...]:
+        keys = [product.key for product in products]
+        if not keys or len(keys) != len(set(keys)):
+            raise ValueError("An app needs products with unique keys")
+        return products
+
+    def product(self, key: str | None) -> McpAppProduct | None:
+        return next((product for product in self.products if product.key == key), None)
+
+
+class McpAppCatalog(BaseModel):
+    apps: tuple[McpApp, ...]
+
+
+MCP_APPS: dict[str, McpApp] = {
+    app.key: app
+    for app in McpAppCatalog.model_validate(
+        json.loads((Path(__file__).parent / "mcp_app_catalog.json").read_text())
+    ).apps
+}
+
+_ONYX_CLIENTS: dict[str, tuple[str, str]] = {
+    "google": (MCP_APP_GOOGLE_CLIENT_ID, MCP_APP_GOOGLE_CLIENT_SECRET),
+    "slack": (MCP_APP_SLACK_CLIENT_ID, MCP_APP_SLACK_CLIENT_SECRET),
+    "github": (MCP_APP_GITHUB_CLIENT_ID, MCP_APP_GITHUB_CLIENT_SECRET),
+    "hubspot": (MCP_APP_HUBSPOT_CLIENT_ID, MCP_APP_HUBSPOT_CLIENT_SECRET),
+}
+
+
+def onyx_client(app: McpApp) -> tuple[str, str] | None:
+    """Onyx's own client ID and secret for the app's vendor. Only cloud has
+    one, only when the deployment sets it, and only for an app with an
+    approved scope list and a known authorization server."""
+    client_id, client_secret = _ONYX_CLIENTS.get(app.vendor, ("", ""))
+    if (
+        not MULTI_TENANT
+        or not client_id
+        or not client_secret
+        or app.onyx_client_scopes is None
+        or app.authorization_server is None
+    ):
+        return None
+    return client_id, client_secret
+
+
+def uses_onyx_client(app: McpApp, stored_client_id: str | None) -> bool:
+    """An integration of the app that stores no client of its own signs in
+    with Onyx's client, when this deployment has one. Onyx never stores its
+    client in a tenant."""
+    return stored_client_id is None and onyx_client(app) is not None
+
+
+def product_allowed(product: McpAppProduct, onyx: bool) -> bool:
+    """Whether the product can be on: with Onyx's own client, only a product
+    that it serves."""
+    return not onyx or product.onyx_client
+
+
+def on_catalog_hosts(app: McpApp, servers: Sequence[MCPServer]) -> bool:
+    """Whether each server of the app is a catalog product at the catalog's
+    host. Onyx's own client serves an integration only then."""
+    return all(
+        (product := app.product(server.product_key)) is not None
+        and urlparse(server.server_url).hostname == urlparse(product.url).hostname
+        for server in servers
+    )
+
+
+def mcp_server_config(servers: Sequence[MCPServer]) -> McpServerConfig:
+    """The servers of an MCP integration, oldest first. The action keys of a
+    catalog product start with the product."""
+    return McpServerConfig(
+        endpoints=tuple(
+            McpEndpoint(
+                mcp_server_id=server.id,
+                url=server.server_url,
+                transport=server.transport,
+                sends_chat_file_ids=server.sends_chat_file_ids,
+                enabled=server.enabled,
+                product=server.product_key,
+            )
+            for server in servers
+        )
+    )
+
+
+def load_mcp_server_config(
+    integration: Integration, db_session: Session
+) -> McpServerConfig:
+    return mcp_server_config(list_mcp_servers(integration.id, db_session))

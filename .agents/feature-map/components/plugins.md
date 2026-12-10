@@ -32,7 +32,7 @@ Group or user restriction needs EE.
   published versions of Organization library and company marketplace plugins,
   one row per `mcp_server_match_key`, filtered by the page search, with an
   Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only) (Install Setting is shown as Not
-  available and locked while `needs_setup`; `PUT .../installation-policy`
+  available and locked while its `state` is `needs_setup`; `PUT .../installation-policy`
   and `PUT .../group-settings` refuse a change then, and the stored setting applies after setup); a type filter and
   search. The "Add"
   menu (here and on the Customize Integrations tab) has MCP server, Custom
@@ -235,7 +235,7 @@ Group or user restriction needs EE.
   icon), also on the admin list and detail page.
   `GET /integrations` returns the integrations the user can use, then each
   one an admin made available only to groups the user is not in. Those come
-  as No access rows with no configuration, connection or owner
+  as `not_available` rows with no configuration, connection or owner
   (`integrations/service.py:_no_access_views`); the member page does not
   show them. A private integration stays hidden. A user who manages a private
   integration (`access.can_manage`) gets a "..." menu with Share
@@ -357,7 +357,7 @@ manages has the same brand logo as the server
 need's URL to it (`PUT /admin/integrations/{id}/server-urls`, stored in
 `integration.extra_server_urls`). `plugin_needs.need_views` matches on
 `utils/url.py:mcp_server_match_key` (the normalized URL without the fragment
-or the `client` parameter; other query parameters stay, sorted) against each MCP integration's `server_url` and every integration's
+or the `client` parameter; other query parameters stay, sorted) against the URL of each MCP server that is on (`MemberIntegration.mcp_server_urls`, `exclude=True`) and every integration's
 linked URLs. Each `GET /plugins` row carries `integration_ids` (the matched
 integrations), which the integration page reads for "Used by N plugins";
 the admin Overview tab lists the linked URLs
@@ -380,7 +380,7 @@ in `app/app/layout.tsx` and `app/nrf/layout.tsx` (the Chrome
 extension new tab and side panel). It shows a page in place of the app, which is not rendered then, so
 a dialog of the gate centers on the screen. It shows while any integration's `integrationInstallState` is
 `requiredSignIn`, the same state that gives its card the Sign in button: the user's
-`access.installation_policy` is REQUIRED, `access.state` is `sign_in`, and
+`access.installation_policy` is REQUIRED, `access.state` is `sign_in` (the backend now sends `not_connected`, see [[mcp-and-custom-tools]] Known issues), and
 `connectAction` is not null. An integration only an admin can fix never blocks.
 Each row reuses `IntegrationConnectButton` and shows `status.reason` when it needs a reconnect. A row
 stays after it connects (`status.state` is `connected`), and a count shows how many

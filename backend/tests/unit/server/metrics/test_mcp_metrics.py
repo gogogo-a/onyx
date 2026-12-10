@@ -47,6 +47,7 @@ def _mcp_tool(credentials: CallCredentials = _NO_AUTH) -> MCPTool:
         namespace_description=None,
         server_url="https://mcp.example",
         transport=None,
+        action_key="lookup",
         tool_name="lookup",
         tool_description="Lookup",
         tool_definition={"type": "object", "properties": {}},

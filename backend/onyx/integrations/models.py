@@ -41,6 +41,8 @@ class IntegrationActionSpec(BaseModel):
     output_schema: dict[str, Any] | None = None
     http_method: str | None = None
     path_template: str | None = None
+    # The server of an MCP tool.
+    mcp_server_id: int | None = None
 
     @field_validator("key")
     @classmethod
@@ -78,24 +80,76 @@ class RequestMatch(BaseModel):
     path_prefix_length: int = 0
 
 
-class McpServerConfig(BaseModel):
-    """The settings of an ``mcp_server`` integration, from its ``mcp_server`` row."""
+# Joins the product and the tool name in the action key of an MCP app
+# product, such as ``gmail__search_threads``. Every LLM provider allows it in
+# a tool name, so a chat tool name needs no hash, and no product key holds it.
+MCP_PRODUCT_SEPARATOR = "__"
+
+
+class McpEndpoint(BaseModel):
+    """One ``mcp_server`` row of an MCP integration. All servers of an
+    integration share its sign-in."""
 
     model_config = ConfigDict(frozen=True)
 
     mcp_server_id: int
-    server_url: str
+    url: str
     transport: MCPTransport | None
     sends_chat_file_ids: bool = False
+    enabled: bool = True
+    # The product of an MCP app, which starts the action keys of the server's
+    # tools. None for a server that an admin added by URL: an action key is
+    # then the tool name.
+    product: str | None = None
+
+    def action_key(self, tool_name: str) -> str:
+        if self.product is None:
+            return tool_name
+        return f"{self.product}{MCP_PRODUCT_SEPARATOR}{tool_name}"
+
+
+class McpServerConfig(BaseModel):
+    """The settings of an MCP integration: its ``mcp_server`` rows, oldest
+    first, whether on or off."""
+
+    model_config = ConfigDict(frozen=True)
+
+    endpoints: tuple[McpEndpoint, ...]
+
+    @property
+    def enabled_endpoints(self) -> tuple[McpEndpoint, ...]:
+        return tuple(endpoint for endpoint in self.endpoints if endpoint.enabled)
+
+    @property
+    def sign_in_endpoint(self) -> McpEndpoint | None:
+        """The server whose metadata a sign-in discovers OAuth from: the
+        oldest server that is on, else the oldest server."""
+        return next(iter(self.enabled_endpoints), next(iter(self.endpoints), None))
+
+    def route(
+        self, action_key: str, mcp_server_id: int | None
+    ) -> tuple[McpEndpoint, str] | None:
+        """The server of an action and the tool name to call there. None when
+        the server is off or gone."""
+        for endpoint in self.enabled_endpoints:
+            if endpoint.mcp_server_id != mcp_server_id:
+                continue
+            prefix = endpoint.action_key("")
+            if not action_key.startswith(prefix):
+                return None
+            return endpoint, action_key[len(prefix) :]
+        return None
 
 
 class McpServerActions(BaseModel):
-    """An MCP server's tools as actions, and its instructions."""
+    """The tools of the MCP servers of an integration that answered, as
+    actions, their instructions, and the servers that did not answer."""
 
     actions: list[IntegrationActionSpec]
     instructions: str | None
     # How long the tool listing stays fresh, from the public `ttlMs` hint.
     refresh_ttl_seconds: int | None = None
+    failed_server_ids: list[int] = []
 
 
 class ApiShape(str, Enum):
@@ -265,11 +319,11 @@ class PersonaIntegrationSnapshot(PersonaIntegrationLink):
 
 
 class PluginNeedState(str, Enum):
-    ON = "on"
-    TURN_ON = "turn_on"
-    SIGN_IN = "sign_in"
-    NO_ACCESS = "no_access"
-    TURNED_OFF = "turned_off"
+    """The member state of the matching integration, or why none matches."""
+
+    CONNECTED = "connected"
+    NOT_CONNECTED = "not_connected"
+    NOT_AVAILABLE = "not_available"
     NOT_ADDED = "not_added"
     NOT_SUPPORTED = "not_supported"
 

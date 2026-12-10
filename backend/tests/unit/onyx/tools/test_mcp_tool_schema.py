@@ -131,6 +131,7 @@ def _make_tool(
         namespace_description=None,
         server_url="http://mcp.example",
         transport=None,
+        action_key=tool_name,
         tool_name=tool_name,
         tool_description="List AWS regions",
         tool_definition=input_schema,

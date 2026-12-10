@@ -34,11 +34,9 @@ from onyx.skills.models import PluginNeed
 from onyx.utils.url import mcp_server_match_key, mcp_server_url_problem
 
 _STATE_RANK: dict[MemberIntegrationState, int] = {
-    MemberIntegrationState.ON: 0,
-    MemberIntegrationState.TURN_ON: 1,
-    MemberIntegrationState.SIGN_IN: 2,
-    MemberIntegrationState.TURNED_OFF: 3,
-    MemberIntegrationState.NO_ACCESS: 4,
+    MemberIntegrationState.CONNECTED: 0,
+    MemberIntegrationState.NOT_CONNECTED: 1,
+    MemberIntegrationState.NOT_AVAILABLE: 2,
 }
 
 
@@ -47,9 +45,7 @@ def _integrations_by_url(
 ) -> dict[str, list[MemberIntegration]]:
     by_url: dict[str, list[MemberIntegration]] = {}
     for integration in integrations:
-        urls = list(integration.extra_server_urls)
-        if integration.kind is IntegrationKind.MCP and integration.server_url:
-            urls.append(integration.server_url)
+        urls = [*integration.extra_server_urls, *integration.mcp_server_urls]
         keys = {mcp_server_match_key(url) for url in urls}
         for key in keys:
             if key is not None:
@@ -137,12 +133,13 @@ def integrations_for_needs(user: User, db_session: Session) -> list[MemberIntegr
         ],
         db_session,
     )
-    # A no-access row carries no linked URLs either; load them to match.
+    # A no-access row carries no linked URLs either; load them to match. Other
+    # rows that are not available load the URLs that they carry.
     linked = get_extra_server_urls(
         [
             integration.id
             for integration in integrations
-            if integration.access.state is MemberIntegrationState.NO_ACCESS
+            if integration.access.state is MemberIntegrationState.NOT_AVAILABLE
         ],
         db_session,
     )
@@ -150,7 +147,13 @@ def integrations_for_needs(user: User, db_session: Session) -> list[MemberIntegr
         integration.model_copy(
             update={
                 **(
-                    {"server_url": servers[integration.id].server_url}
+                    {
+                        "mcp_server_urls": [
+                            server.server_url
+                            for server in servers[integration.id]
+                            if server.enabled
+                        ]
+                    }
                     if integration.id in servers
                     else {}
                 ),
@@ -204,7 +207,9 @@ def requested_servers(user: User, db_session: Session) -> list[RequestedServer]:
 def need_counts(views: Sequence[PluginNeedView]) -> NeedCounts:
     supported = [view for view in views if view.supported]
     return NeedCounts(
-        available_count=sum(view.state is PluginNeedState.ON for view in supported),
+        available_count=sum(
+            view.state is PluginNeedState.CONNECTED for view in supported
+        ),
         needed_count=len(supported),
         integration_ids=sorted(
             {view.integration_id for view in views if view.integration_id is not None}
@@ -245,7 +250,8 @@ def turn_on_needed_integrations__no_commit(
     to_turn_on = {
         view.integration_id
         for view in need_views(needs, integrations)
-        if view.state is PluginNeedState.TURN_ON and view.integration_id in connected
+        if view.state is PluginNeedState.NOT_CONNECTED
+        and view.integration_id in connected
     }
     # Access can change after the integrations load: skip the ones the user
     # lost, so that one change does not fail every enable of the request.
@@ -265,6 +271,6 @@ def unavailable_need_names(
             view.name
             for views in needs_of_versions(user, version_ids, db_session).values()
             for view in views
-            if view.state is not PluginNeedState.ON
+            if view.state is not PluginNeedState.CONNECTED
         }
     )

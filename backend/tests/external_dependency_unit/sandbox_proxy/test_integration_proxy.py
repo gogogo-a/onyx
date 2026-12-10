@@ -23,12 +23,12 @@ from onyx.db.enums import (
     IntegrationAuthMode,
     PluginInstallationPolicy,
 )
+from onyx.db.integration import list_mcp_servers
 from onyx.db.models import (
     ActionApproval,
     ChatSession,
     Integration,
     IntegrationActionPolicy,
-    MCPServer,
     ScheduledTask,
     ScheduledTask__Integration,
     User,
@@ -300,7 +300,7 @@ def test_a_request_to_a_moved_endpoint_gets_no_credential(
     evaluator = IntegrationRequestEvaluator(usable)
     assert isinstance(evaluator.evaluate(request, TENANT, user.id), AllMatchedActions)
 
-    server = db_session.get(MCPServer, mcp.mcp_server_id)
+    server = list_mcp_servers(mcp.id, db_session)[0]
     assert server is not None
     server.server_url = f"https://{_host()}/mcp"
     db_session.commit()

@@ -27,7 +27,7 @@ from onyx.db.enums import (
 )
 from onyx.db.integration import (
     get_external_app_for_integration,
-    get_mcp_server_for_integration,
+    list_mcp_servers,
 )
 from onyx.db.integration_connection import get_connection, get_oauth_client
 from onyx.db.models import Integration
@@ -380,7 +380,7 @@ def test_mcp_server_change_during_the_token_exchange_is_refused(
 
     def token_handler(_: httpx2.Request) -> httpx2.Response:
         with get_session_with_current_tenant() as other_session:
-            server = get_mcp_server_for_integration(integration.id, other_session)
+            server = list_mcp_servers(integration.id, other_session)[0]
             assert server is not None
             server.server_url = "https://other.example.test/mcp"
             other_session.commit()
@@ -504,7 +504,7 @@ def test_mcp_registration_after_a_settings_change_is_rejected(
         oauth_provider: OAuthClientProvider, **_: Any
     ) -> OAuthAuthorizationRedirect:
         with get_session_with_current_tenant() as other_session:
-            server = get_mcp_server_for_integration(integration.id, other_session)
+            server = list_mcp_servers(integration.id, other_session)[0]
             assert server is not None
             server.server_url = "https://other.example.test/mcp"
             other_session.commit()

@@ -15,6 +15,7 @@ from onyx.db.enums import (
     PluginInstallationPolicy,
 )
 from onyx.integrations.connection_models import IntegrationStatus
+from onyx.integrations.mcp_apps import McpAppSetupStep
 from onyx.integrations.models import EffectivePolicy
 from onyx.oauth.models import SafeOAuthReturnPath
 from onyx.server.features.mcp.models import HeaderTemplate
@@ -34,25 +35,73 @@ class CredentialField(BaseModel):
     secret: bool
 
 
-class MemberIntegrationState(str, Enum):
-    """What one user gets from an integration. The first that applies, in
-    this order."""
+class IntegrationStateReason(str, Enum):
+    """Why a member state, an admin state or a product is not fully usable.
+    ``message`` next to it may give the service's own words."""
 
-    # The user has no access. Only a user who manages the integration gets
-    # such a row.
+    # Member: not_available.
     NO_ACCESS = "no_access"
+    TURNED_OFF_BY_ADMIN = "turned_off_by_admin"
+    # Member not_available, and admin needs_setup.
+    NOT_SET_UP = "not_set_up"
+    MISSING_CLIENT = "missing_client"
+    MISSING_HEADER_TEMPLATE = "missing_header_template"
+    ORGANIZATION_NOT_CONNECTED = "organization_not_connected"
+    # Member: not_connected.
     TURNED_OFF = "turned_off"
-    TURN_ON = "turn_on"
-    # On for the user, with no working connection: the user must sign in,
-    # or an admin must finish the setup (``status`` gives which).
-    SIGN_IN = "sign_in"
-    ON = "on"
+    NEVER_CONNECTED = "never_connected"
+    SIGN_IN_EXPIRED = "sign_in_expired"
+    SIGN_IN_REVOKED = "sign_in_revoked"
+    SIGN_IN_SETTINGS_CHANGED = "sign_in_settings_changed"
+    NEEDS_MORE_ACCESS = "needs_more_access"
+    # Admin needs_setup, and a product that is not allowed: Onyx's own client
+    # cannot serve the product.
+    NEEDS_OWN_CLIENT = "needs_own_client"
+    # A product that is on, whose tools did not load: they load after a
+    # sign-in.
+    TOOLS_NOT_LOADED = "tools_not_loaded"
+    # A product that the catalog no longer has. The admin can turn it off.
+    REMOVED_FROM_CATALOG = "removed_from_catalog"
+
+
+class MemberIntegrationState(str, Enum):
+    """What one user gets from an integration. ``IntegrationAccess.reason``
+    says why it is not connected."""
+
+    # Only an admin can change it: the user has no access, an admin turned
+    # it off, its setup is not done, or it is broken for everyone.
+    NOT_AVAILABLE = "not_available"
+    # The user can connect it: the user never connected or turned it off,
+    # or the sign-in expired, was revoked or needs more access.
+    NOT_CONNECTED = "not_connected"
+    # Chat uses it for the user. An integration with no sign-in of its own
+    # (none, or one organization account) needs only access and the user's
+    # choice.
+    CONNECTED = "connected"
+
+
+class AdminIntegrationState(str, Enum):
+    """What an admin sees of an integration. ``reason`` says what the setup
+    needs."""
+
+    NEEDS_SETUP = "needs_setup"
+    # Not offered to the company: turned off, or Not available.
+    OFF = "off"
+    # Members can connect it. The Installed setting also shows as this.
+    AVAILABLE = "available"
+    REQUIRED = "required"
 
 
 class IntegrationAccess(BaseModel):
     """The access facts of one integration for the user who reads it."""
 
     state: MemberIntegrationState
+    # Why the state is not connected.
+    reason: IntegrationStateReason | None = None
+    # The service's own words, when it gave some.
+    message: str | None = None
+    # On for the user whatever the user's choice.
+    required: bool = False
     installation_policy: PluginInstallationPolicy
     user_choice: bool | None
     # The choice under the install setting. A Required integration is on,
@@ -100,10 +149,12 @@ class MemberIntegration(BaseModel):
     credential_values: dict[str, str]
     external_app_id: int | None
     service_urls: list[str]
+    # The server that a sign-in discovers OAuth from.
     mcp_server_id: int | None
     server_url: str | None
     # For matching plugin servers on the server only; members never see it.
     extra_server_urls: list[str] = Field(default=[], exclude=True)
+    mcp_server_urls: list[str] = Field(default=[], exclude=True)
 
 
 class MemberIntegrationDetail(MemberIntegration):
@@ -133,13 +184,63 @@ class OAuthClientView(BaseModel):
     has_client_secret: bool
 
 
+class McpAppProductInput(BaseModel):
+    """One product of an MCP app: its MCP server."""
+
+    key: str
+    enabled: bool = True
+    # None keeps the stored URL, or takes the catalog URL on a create.
+    url: str | None = None
+
+
 class McpServerConfigInput(BaseModel):
+    """An MCP server at ``server_url``, or an MCP app of the catalog
+    (``preset``), which has one MCP server for each product."""
+
     shape: Literal[IntegrationShape.MCP_SERVER] = IntegrationShape.MCP_SERVER
-    server_url: str
+    server_url: str | None = None
     transport: MCPTransport = MCPTransport.STREAMABLE_HTTP
     # Send the chat session ID and the chat's file IDs in the MCP _meta of
     # each tool call. None keeps the stored value (off for a new server).
     sends_chat_file_ids: bool | None = None
+    # The key of an MCP app in GET /admin/integrations/mcp-apps.
+    preset: str | None = None
+    # The products to change. A product left out keeps its setting. On a
+    # create, each product that is on by default and that the OAuth client
+    # can use is on.
+    products: list[McpAppProductInput] | None = None
+
+    @model_validator(mode="after")
+    def _server_url_or_preset(self) -> "McpServerConfigInput":
+        if (self.server_url is None) == (self.preset is None):
+            raise ValueError("Send a server URL or an MCP app preset.")
+        if self.products is not None and self.preset is None:
+            raise ValueError("Only an MCP app has products.")
+        return self
+
+
+class McpAppProductView(BaseModel):
+    key: str
+    name: str
+    url: str
+    enabled: bool
+    # False: the sign-in client of the integration cannot serve the product
+    # (reason needs_own_client).
+    allowed: bool
+    # needs_own_client, or tools_not_loaded for a product that is on.
+    reason: IntegrationStateReason | None = None
+
+
+class McpServerConfigView(BaseModel):
+    shape: Literal[IntegrationShape.MCP_SERVER] = IntegrationShape.MCP_SERVER
+    # The URL of the server that a sign-in discovers OAuth from.
+    server_url: str
+    transport: MCPTransport
+    sends_chat_file_ids: bool
+    preset: str | None = None
+    products: list[McpAppProductView] = []
+    # The integration signs in with Onyx's own OAuth client.
+    uses_onyx_client: bool = False
 
 
 class OpenApiConfigInput(BaseModel):
@@ -219,7 +320,7 @@ class PresetConfigView(BaseModel):
 
 
 IntegrationConfigView = Annotated[
-    McpServerConfigInput
+    McpServerConfigView
     | OpenApiConfigView
     | GraphQLConfigInput
     | PresetConfigView
@@ -242,8 +343,10 @@ class AdminIntegration(BaseModel):
     access: IntegrationAccess
     created_by_email: str | None
     action_count: int
-    needs_setup: bool
-    setup_reason: str | None
+    state: AdminIntegrationState
+    # What the setup needs, when the state is needs_setup.
+    reason: IntegrationStateReason | None
+    message: str | None
     organization_status: IntegrationStatus | None
     can_manage: bool
     # False when the user cannot manage it, or when Onyx provides the app.
@@ -293,6 +396,44 @@ class AdminIntegrationDetail(AdminIntegration):
     # The groups with a share. A shared group cannot be Not available.
     group_shares: list[IntegrationGroupShare]
     extra_server_urls: list[str]
+
+
+class McpAppCatalogProduct(BaseModel):
+    key: str
+    name: str
+    url: str
+    default_on: bool
+    # False: the default client of this deployment (Onyx's own, on cloud)
+    # cannot serve the product (reason needs_own_client). The
+    # organization's own client can.
+    allowed: bool
+    reason: IntegrationStateReason | None = None
+
+
+class McpAppView(BaseModel):
+    """One MCP app of the catalog, for the setup page."""
+
+    key: str
+    name: str
+    description: str
+    # The admin creates an OAuth client in the vendor's console and enters
+    # its ID and secret (``oauth_client`` with provider_mode "discovery").
+    # Otherwise the sign-in registers a client by itself.
+    needs_oauth_client: bool
+    # Onyx's own client can sign in, so the admin can leave the client out.
+    onyx_client_available: bool
+    # The integration of the app that the caller already has, if any.
+    integration_id: int | None
+    # The caller can add the app: a member only an app with no OAuth client
+    # to enter, and only when they have none of it yet.
+    can_add: bool
+    # The redirect URI to register with the vendor's OAuth client.
+    redirect_uri: str
+    console_url: str | None
+    setup_steps: list[McpAppSetupStep]
+    apis_to_enable: list[str]
+    enable_command: str | None
+    products: list[McpAppCatalogProduct]
 
 
 class PresetView(BaseModel):

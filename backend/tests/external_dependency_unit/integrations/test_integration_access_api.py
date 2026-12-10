@@ -355,7 +355,7 @@ def test_member_cannot_switch_an_integration_with_no_access(
         db_session.rollback()
 
 
-def test_a_row_gives_each_of_the_five_states(
+def test_a_row_gives_each_member_state(
     db_session: Session,
     admin: User,
     scoped: User,
@@ -370,25 +370,26 @@ def test_a_row_gives_each_of_the_five_states(
     needs_key = _create(admin, db_session, created, for_organization=True, sign_in=True)
     private_id = _create(scoped, db_session, created, for_organization=False)
 
-    assert state(no_sign_in) is MemberIntegrationState.TURN_ON
+    assert state(no_sign_in) is MemberIntegrationState.NOT_CONNECTED
     assert _set_enabled(member, no_sign_in, True, db_session).state is (
-        MemberIntegrationState.ON
+        MemberIntegrationState.CONNECTED
     )
+    # Its sign-in is not set up, which only an admin can fix.
     assert _set_enabled(member, needs_key, True, db_session).state is (
-        MemberIntegrationState.SIGN_IN
+        MemberIntegrationState.NOT_AVAILABLE
     )
 
     admin_api.update_integration(
         no_sign_in, IntegrationUpdate(enabled=False), admin, db_session
     )
-    assert state(no_sign_in) is MemberIntegrationState.TURNED_OFF
+    assert state(no_sign_in) is MemberIntegrationState.NOT_AVAILABLE
 
     assert state(private_id) is None
     admin_rows = {
         row.id: row for row in admin_api.list_integrations_admin(admin, db_session)
     }
     private = admin_rows[private_id]
-    assert private.access.state is MemberIntegrationState.NO_ACCESS
+    assert private.access.state is MemberIntegrationState.NOT_AVAILABLE
     assert private.access.can_manage is True
     assert private.access.is_owner is False
     assert private.access.shared_with_everyone is False
@@ -399,7 +400,7 @@ def test_a_row_gives_each_of_the_five_states(
     owner_rows = {
         row.id: row for row in api.list_integrations_for_member(scoped, db_session)
     }
-    assert owner_rows[private_id].access.state is MemberIntegrationState.ON
+    assert owner_rows[private_id].access.state is MemberIntegrationState.CONNECTED
     assert owner_rows[private_id].access.is_owner is True
 
 
@@ -592,14 +593,14 @@ def test_a_group_setting_gives_the_group_access_and_others_see_no_access(
     ] == [(group.id, PluginInstallationPolicy.AVAILABLE)]
     assert (
         _member_state(member, integration_id, db_session)
-        is MemberIntegrationState.TURN_ON
+        is MemberIntegrationState.NOT_CONNECTED
     )
     [row] = [
         row
         for row in api.list_integrations_for_member(other, db_session)
         if row.id == integration_id
     ]
-    assert row.access.state is MemberIntegrationState.NO_ACCESS
+    assert row.access.state is MemberIntegrationState.NOT_AVAILABLE
     assert (row.access.owner_email, row.credential_fields, row.server_url) == (
         None,
         [],
@@ -639,7 +640,7 @@ def test_a_group_setting_keeps_the_shares(
     ] == [other.id]
     assert (
         _member_state(other, integration_id, db_session)
-        is MemberIntegrationState.TURN_ON
+        is MemberIntegrationState.NOT_CONNECTED
     )
 
 

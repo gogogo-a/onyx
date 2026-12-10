@@ -24,6 +24,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.external_apps.matching.request import ProxiedRequest
 from onyx.file_store.models import SessionFile, SessionFileSource
+from onyx.integrations import mcp_apps
 from onyx.integrations.call_credentials import CallCredentials
 from onyx.integrations.kinds import mcp_server as mcp_kind
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
@@ -36,6 +37,7 @@ from onyx.sandbox_proxy.resolvers.mcp_matching import (
     parse_target,
 )
 from onyx.server.features.mcp.models import MCPToolListing
+from onyx.server.features.mcp.oauth import MCPInsufficientScope
 from onyx.tools.models import ToolApprovalScope, ToolContext
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 
@@ -55,7 +57,6 @@ def integration() -> Integration:
         kind=IntegrationKind.MCP,
         name="Linear",
         auth_mode=IntegrationAuthMode.NONE,
-        mcp_server_id=3,
     )
 
 
@@ -63,6 +64,8 @@ def integration() -> Integration:
 def server(monkeypatch: pytest.MonkeyPatch) -> MCPServer:
     server = MCPServer(
         id=3,
+        integration_id=7,
+        enabled=True,
         name="old-name",
         server_url=SERVER_URL,
         auth_type=MCPAuthenticationType.NONE,
@@ -73,9 +76,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> MCPServer:
         oauth_token_endpoint=None,
         sends_chat_file_ids=False,
     )
-    monkeypatch.setattr(
-        mcp_kind, "get_mcp_server_for_integration", lambda *_args: server
-    )
+    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [server])
     return server
 
 
@@ -181,6 +182,36 @@ def test_mcp_tool_cannot_take_a_builtin_action_key(
     with pytest.raises(OnyxError, match="reserved") as error:
         mcp_kind.fetch_mcp_actions(integration, None, DB)
     assert error.value.error_code is OnyxErrorCode.INVALID_INPUT
+
+
+def test_a_tool_listing_that_needs_more_scope_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    integration: Integration,
+    server: MCPServer,  # noqa: ARG001
+) -> None:
+    credentials = CallCredentials(
+        integration_id=integration.id,
+        auth_method=None,
+        connection_id=None,
+        connection_user_id=None,
+        headers={},
+    )
+    monkeypatch.setattr(
+        mcp_kind, "resolve_call_credentials", lambda *_a, **_k: credentials
+    )
+    monkeypatch.setattr(mcp_kind, "mcp_oauth_server", lambda *_a, **_k: None)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise MCPInsufficientScope(token_fingerprint="token")
+
+    monkeypatch.setattr(mcp_kind, "discover_mcp_tools", refuse)
+    mark = MagicMock()
+    monkeypatch.setattr(mcp_kind, "mark_credential_rejected", mark)
+
+    with pytest.raises(OnyxError, match="needs more access") as error:
+        mcp_kind.fetch_mcp_actions(integration, None, DB)
+    assert error.value.error_code is OnyxErrorCode.CREDENTIAL_INVALID
+    mark.assert_not_called()
 
 
 def test_match_tools_call_uses_action_defaults(
@@ -336,8 +367,11 @@ def test_build_chat_tools_sets_approval_and_schemas(
             description="Find",
             input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
             output_schema={"type": "object"},
+            mcp_server_id=3,
         ),
-        IntegrationAction(id=12, key="create", description=None, input_schema=None),
+        IntegrationAction(
+            id=12, key="create", description=None, input_schema=None, mcp_server_id=3
+        ),
     ]
     ctx = ChatToolContext(
         user_email="u@example.com",
@@ -391,7 +425,9 @@ def test_build_chat_tools_sends_chat_file_ids_in_meta(
         ),
         approval_for=lambda _key: None,
     )
-    actions = [IntegrationAction(id=11, key="search", description=None)]
+    actions = [
+        IntegrationAction(id=11, key="search", description=None, mcp_server_id=3)
+    ]
     (tool,) = McpServerKindHandler().build_chat_tools(integration, actions, ctx, DB)
 
     with patch(

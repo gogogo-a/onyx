@@ -497,12 +497,12 @@ def test_need_states_match_integrations_by_url_and_give_no_access(
     states = _need_states(author, plugin_id, db_session)
     # Two integrations share the twins URL: the need uses one that is on.
     twins = states.pop()
-    assert twins[:2] == ("twins", PluginNeedState.ON)
+    assert twins[:2] == ("twins", PluginNeedState.CONNECTED)
     assert twins[2] in (twin_a.id, twin_b.id)
     assert states == [
-        ("gone", PluginNeedState.ON, gone_id),
+        ("gone", PluginNeedState.CONNECTED, gone_id),
         ("local", PluginNeedState.NOT_SUPPORTED, None),
-        ("main", PluginNeedState.ON, available_id),
+        ("main", PluginNeedState.CONNECTED, available_id),
         ("private", PluginNeedState.NOT_ADDED, None),
     ]
     assert (saved.plugin.available_count, saved.plugin.needed_count) == (3, 4)
@@ -554,7 +554,7 @@ def test_turning_a_plugin_on_turns_on_its_integrations(
 
     assert on.plugin is not None
     assert [(need.name, need.state) for need in on.plugin.needs] == [
-        ("main", PluginNeedState.ON)
+        ("main", PluginNeedState.CONNECTED)
     ]
     assert (on.enabled, on.available_count, on.needed_count) == (True, 1, 1)
     listed = {
@@ -568,7 +568,7 @@ def test_turning_a_plugin_on_turns_on_its_integrations(
         listed[plugin_id].available_count,
         listed[plugin_id].needed_count,
         [(need.name, need.state) for need in listed_detail.needs],
-    ) == ("plugin", 1, 1, [("main", PluginNeedState.ON)])
+    ) == ("plugin", 1, 1, [("main", PluginNeedState.CONNECTED)])
     assert db_session.scalar(
         select(UserIntegrationPreference.enabled).where(
             UserIntegrationPreference.user_id == author.id,
@@ -949,7 +949,7 @@ def test_a_group_limited_integration_is_no_access_without_its_url(
         ).plugin.id
 
         assert _need_states(author, plugin_id, db_session) == [
-            ("main", PluginNeedState.NO_ACCESS, integration_id)
+            ("main", PluginNeedState.NOT_AVAILABLE, integration_id)
         ]
         rows = {row.id: row for row in list_member_integrations(author, db_session)}
         assert rows[integration_id].server_url is None
@@ -1485,7 +1485,7 @@ def test_a_new_version_of_an_enabled_plugin_turns_on_its_new_integrations(
     assert preview.will_enable is True
     assert saved.enabled is True
     assert _need_states(author, plugin_id, db_session) == [
-        ("main", PluginNeedState.ON, integration_id)
+        ("main", PluginNeedState.CONNECTED, integration_id)
     ]
 
 

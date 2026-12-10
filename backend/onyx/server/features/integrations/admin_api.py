@@ -33,6 +33,7 @@ from onyx.integrations.service import (
     link_server_url__no_commit,
     list_admin_integrations,
     load_unloaded_mcp_actions,
+    mcp_app_views,
     organization_status,
     preset_views,
     refresh_actions__no_commit,
@@ -53,6 +54,7 @@ from onyx.server.features.integrations.models import (
     IntegrationGroupSettingsUpdate,
     IntegrationInstallationPolicy,
     IntegrationUpdate,
+    McpAppView,
     OpenApiConfigView,
     OpenApiEndpointsRequest,
     PresetView,
@@ -89,6 +91,16 @@ def list_requested_integrations(
     return requested_servers(user, db_session)
 
 
+@router.get("/mcp-apps")
+def list_mcp_apps_admin(
+    user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
+    db_session: Session = Depends(get_session),
+) -> list[McpAppView]:
+    """The catalog of MCP apps. An admin adds one with ``can_add`` through
+    POST /admin/integrations."""
+    return mcp_app_views(user, db_session, for_admin=True)
+
+
 @router.get("/presets")
 def list_integration_presets(
     _: User = Depends(_manager),
@@ -120,6 +132,10 @@ def create_integration(
 ) -> AdminIntegrationDetail:
     integration = create_integration__no_commit(user, request, db_session)
     db_session.commit()
+    if integration.mcp_app is not None:
+        # No one signed in yet: the MCP servers that list their tools with
+        # no sign-in, as Google's do, give them now.
+        load_unloaded_mcp_actions(integration.id, user, db_session)
     return admin_detail(user, integration, db_session)
 
 

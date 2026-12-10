@@ -58,7 +58,7 @@ def _integration(
         credential_fields=[],
         status=IntegrationStatus(state=ConnectionState.CONNECTED, reason=None),
         access=IntegrationAccess(
-            state=MemberIntegrationState.ON,
+            state=MemberIntegrationState.CONNECTED,
             installation_policy=PluginInstallationPolicy.AVAILABLE,
             user_choice=True,
             user_enabled=True,
@@ -74,6 +74,11 @@ def _integration(
         mcp_server_id=None,
         server_url=server_url,
         extra_server_urls=extra_server_urls or [],
+        mcp_server_urls=(
+            [server_url]
+            if kind is IntegrationKind.MCP and server_url is not None
+            else []
+        ),
     )
 
 
@@ -87,7 +92,7 @@ def test_a_query_in_the_plugin_url_still_matches() -> None:
 
     [view] = need_views([need], [integration])
 
-    assert (view.state, view.integration_id) == (PluginNeedState.ON, 1)
+    assert (view.state, view.integration_id) == (PluginNeedState.CONNECTED, 1)
 
 
 def test_a_linked_url_matches_an_app() -> None:
@@ -103,7 +108,7 @@ def test_a_linked_url_matches_an_app() -> None:
 
     [view] = need_views([need], [app])
 
-    assert (view.state, view.integration_id) == (PluginNeedState.ON, 2)
+    assert (view.state, view.integration_id) == (PluginNeedState.CONNECTED, 2)
 
 
 def test_two_integrations_with_one_url_use_the_one_closest_to_usable() -> None:
@@ -112,7 +117,7 @@ def test_two_integrations_with_one_url_use_the_one_closest_to_usable() -> None:
     off = off.model_copy(
         update={
             "access": off.access.model_copy(
-                update={"state": MemberIntegrationState.TURN_ON}
+                update={"state": MemberIntegrationState.NOT_CONNECTED}
             )
         }
     )
@@ -120,7 +125,7 @@ def test_two_integrations_with_one_url_use_the_one_closest_to_usable() -> None:
 
     [view] = need_views([need], [off, on])
 
-    assert (view.state, view.integration_id) == (PluginNeedState.ON, 2)
+    assert (view.state, view.integration_id) == (PluginNeedState.CONNECTED, 2)
 
 
 def test_every_integration_that_shares_a_need_url_gets_its_server_name(

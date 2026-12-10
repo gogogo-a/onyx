@@ -194,6 +194,7 @@ class ApprovalChat(BaseModel):
             namespace_description=None,
             server_url="https://example.com/mcp",
             transport=None,
+            action_key=ACTION,
             tool_name=ACTION,
             tool_description="",
             tool_definition={},

@@ -2,7 +2,7 @@
 update and delete, the views, the action policies and the connections."""
 
 import json
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
@@ -11,6 +11,7 @@ from uuid import uuid4
 import requests
 import urllib3
 from graphql import get_introspection_query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from onyx.auth.permissions import has_global_permission, has_permission
@@ -37,16 +38,18 @@ from onyx.db.integration import (
     create_mcp_server_row__no_commit,
     create_openapi_tool_row__no_commit,
     delete_integration__no_commit,
+    delete_mcp_server_actions__no_commit,
     delete_oauth_client__no_commit,
     get_api_app_for_integration,
     get_external_app_for_integration,
     get_integration_by_id,
-    get_mcp_server_for_integration,
     insert_integration__no_commit,
     list_external_apps_by_integration,
     list_integration_actions,
+    list_integration_ids_of_mcp_app,
     list_integrations,
     list_integrations_by_ids,
+    list_mcp_servers,
     list_mcp_servers_by_integration,
     lock_integration,
     lock_integration__no_commit,
@@ -80,6 +83,7 @@ from onyx.db.models import (
     Integration,
     IntegrationAction,
     IntegrationOAuthClient,
+    MCPServer,
     User,
 )
 from onyx.db.scheduled_task import record_removed_task_integration__no_commit
@@ -96,6 +100,9 @@ from onyx.integrations.actions import (
 )
 from onyx.integrations.call_credentials import resolve_call_credentials
 from onyx.integrations.connection_models import (
+    SCOPE_INSUFFICIENT_REASON,
+    SIGN_IN_EXPIRED_REASON,
+    SIGN_IN_REJECTED_REASON,
     SIGN_IN_SETTINGS_CHANGED_REASON,
     ConnectionProblem,
     ConnectionState,
@@ -131,8 +138,17 @@ from onyx.integrations.kinds.mcp_server import (
     mcp_action_specs,
     prepare_mcp_actions_fetch,
 )
+from onyx.integrations.mcp_apps import (
+    MCP_APPS,
+    McpApp,
+    load_mcp_server_config,
+    onyx_client,
+    product_allowed,
+    uses_onyx_client,
+)
 from onyx.integrations.models import (
     EffectivePolicy,
+    McpEndpoint,
     McpServerActions,
 )
 from onyx.integrations.openapi_endpoints import (
@@ -158,6 +174,7 @@ from onyx.server.features.integrations.models import (
     ActionGrantsResponse,
     AdminIntegration,
     AdminIntegrationDetail,
+    AdminIntegrationState,
     AgentIntegrationOption,
     CredentialField,
     CustomConfigView,
@@ -173,8 +190,13 @@ from onyx.server.features.integrations.models import (
     IntegrationGroupSettingView,
     IntegrationGroupShare,
     IntegrationShape,
+    IntegrationStateReason,
     IntegrationUpdate,
+    McpAppCatalogProduct,
+    McpAppProductView,
+    McpAppView,
     McpServerConfigInput,
+    McpServerConfigView,
     MemberAction,
     MemberIntegration,
     MemberIntegrationDetail,
@@ -194,9 +216,11 @@ from onyx.server.features.mcp.client import (
     http_status,
     unfollowed_redirect,
 )
+from onyx.server.features.mcp.client_metadata import mcp_oauth_redirect_uri
 from onyx.server.features.mcp.models import (
     REMOTE_MCP_TRANSPORTS,
     UNSUPPORTED_TRANSPORT_MESSAGE,
+    MCPToolListing,
 )
 from onyx.server.features.mcp.ssrf import validate_mcp_url
 from onyx.server.manage.voice.text_utils import strip_markdown_for_tts
@@ -460,6 +484,87 @@ def _preset_view(preset: Preset) -> PresetView:
         setup_url=descriptor.setup_url,
         callback_url=PRESET_OAUTH_REDIRECT_URI if oauth else None,
         scopes=oauth.spec.oauth.requested_scopes() if oauth else [],
+    )
+
+
+def mcp_app_views(
+    user: User, db_session: Session, *, for_admin: bool
+) -> list[McpAppView]:
+    """The MCP apps of the catalog, with the integration of each that the
+    user already has. A member can add an app with no OAuth client to enter;
+    an admin can add any app that the organization does not have yet."""
+    states = _integration_states(user, db_session)
+    views: list[McpAppView] = []
+    for app in sorted(MCP_APPS.values(), key=lambda app: app.name):
+        integration_id = next(
+            iter(
+                sorted(
+                    list_integration_ids_of_mcp_app(app.key, db_session) & set(states)
+                )
+            ),
+            None,
+        )
+        onyx = onyx_client(app) is not None
+        views.append(
+            McpAppView(
+                key=app.key,
+                name=app.name,
+                description=app.description,
+                needs_oauth_client=app.needs_oauth_client,
+                onyx_client_available=onyx,
+                integration_id=integration_id,
+                can_add=integration_id is None
+                and (for_admin or not app.needs_oauth_client),
+                redirect_uri=mcp_oauth_redirect_uri(),
+                console_url=app.setup.console_url,
+                setup_steps=list(app.setup.steps),
+                apis_to_enable=list(app.setup.apis_to_enable),
+                enable_command=app.setup.enable_command,
+                products=[
+                    McpAppCatalogProduct(
+                        key=product.key,
+                        name=product.name,
+                        url=product.url,
+                        default_on=product.default_on,
+                        allowed=(allowed := product_allowed(product, onyx)),
+                        reason=(
+                            None if allowed else IntegrationStateReason.NEEDS_OWN_CLIENT
+                        ),
+                    )
+                    for product in app.products
+                ],
+            )
+        )
+    return views
+
+
+def add_member_mcp_app__no_commit(
+    user: User, app_key: str, db_session: Session
+) -> Integration:
+    """A private integration of a catalog MCP app for one member. Only an
+    app that registers its client at sign-in, with no admin setup, and only
+    when the member has no integration of it yet."""
+    app = _mcp_app_or_400(app_key)
+    if app.needs_oauth_client:
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT, f"Ask your admin to set up {app.name}."
+        )
+    if list_integration_ids_of_mcp_app(app.key, db_session) & set(
+        _integration_states(user, db_session)
+    ):
+        raise OnyxError(
+            OnyxErrorCode.CONFLICT, f"You already have {app.name}. Connect it."
+        )
+    return create_integration__no_commit(
+        user,
+        IntegrationCreate(
+            name=app.name,
+            description=app.description,
+            auth_mode=IntegrationAuthMode.INDIVIDUAL,
+            auth_method=IntegrationAuthMethod.OAUTH2,
+            config=McpServerConfigInput(preset=app.key),
+        ),
+        db_session,
     )
 
 
@@ -969,12 +1074,27 @@ def _host_values(org_credentials: Mapping[str, str]) -> dict[str, str]:
 
 def _mcp_target(
     integration_id: int, db_session: Session
-) -> tuple[str, MCPTransport | None, dict[str, str] | None] | None:
-    server = get_mcp_server_for_integration(integration_id, db_session)
+) -> tuple[tuple[McpEndpoint, ...], dict[str, str] | None] | None:
     integration = get_integration_by_id(integration_id, db_session)
-    if server is None or integration is None:
+    if integration is None:
         return None
-    return server.server_url, server.transport, integration.header_template
+    return (
+        load_mcp_server_config(integration, db_session).endpoints,
+        integration.header_template,
+    )
+
+
+def _has_endpoint_without_actions(
+    integration: Integration, db_session: Session
+) -> bool:
+    config = load_mcp_server_config(integration, db_session)
+    loaded = {
+        action.mcp_server_id
+        for action in list_integration_actions(integration.id, db_session)
+    }
+    return any(
+        endpoint.mcp_server_id not in loaded for endpoint in config.enabled_endpoints
+    )
 
 
 @contextmanager
@@ -1010,10 +1130,11 @@ def _reaching(name: str, *, log_traceback: bool = True) -> Iterator[None]:
 
 def _discover_new_server(
     name: str,
-    config: McpServerConfigInput,
+    server_url: str,
+    transport: MCPTransport,
     header_template: Mapping[str, str] | None,
     user: User,
-) -> McpServerActions:
+) -> MCPToolListing:
     """The tools of an MCP server with no sign-in, before anything is saved."""
     try:
         headers = render_headers(
@@ -1022,12 +1143,7 @@ def _discover_new_server(
     except MissingHeaderValueError as error:
         raise OnyxError(OnyxErrorCode.INVALID_INPUT, error.detail) from error
     with _reaching(name):
-        listing = discover_mcp_tools(
-            config.server_url, headers, transport=config.transport
-        )
-    return McpServerActions(
-        actions=mcp_action_specs(listing.tools), instructions=listing.instructions
-    )
+        return discover_mcp_tools(server_url, headers, transport=transport)
 
 
 def _save_mcp_actions(
@@ -1035,6 +1151,7 @@ def _save_mcp_actions(
     listing: McpServerActions,
     db_session: Session,
     *,
+    keep_policies: bool = False,
     keep_missing: bool = False,
 ) -> None:
     replace_integration_actions__no_commit(
@@ -1042,7 +1159,9 @@ def _save_mcp_actions(
         IntegrationActionSource.MCP,
         listing.actions,
         db_session,
+        keep_policies=keep_policies,
         keep_missing=keep_missing,
+        keep_mcp_server_ids=listing.failed_server_ids,
     )
     # The server's own description of itself fills an empty description;
     # one that an admin wrote stays. Not from the chat refresh: a member's
@@ -1067,7 +1186,7 @@ def _save_mcp_actions(
 
 def _save_mcp_listing__no_commit(
     integration_id: int,
-    target: tuple[str, MCPTransport | None, dict[str, str] | None] | None,
+    target: tuple[tuple[McpEndpoint, ...], dict[str, str] | None] | None,
     listing: McpServerActions,
     db_session: Session,
     *,
@@ -1094,6 +1213,183 @@ def _discover_and_sync(
         _save_mcp_listing__no_commit(integration.id, target, listing, db_session)
         return
     sync_integration_actions__no_commit(integration, db_session)
+
+
+def _mcp_app_or_400(key: str) -> McpApp:
+    app = MCP_APPS.get(key)
+    if app is None:
+        raise OnyxError(OnyxErrorCode.INVALID_INPUT, f"Unknown MCP app '{key}'.")
+    return app
+
+
+def _app_oauth_client(
+    app: McpApp,
+    auth_method: IntegrationAuthMethod | None,
+    oauth_client: OAuthClientInput | None,
+) -> OAuthClientInput:
+    """The OAuth client of an MCP app: the one that the admin sent, else none.
+    With none, the sign-in uses Onyx's own client where the deployment has one
+    for the app, else DCR or CIMD. The servers publish the endpoints, so the
+    client has none."""
+    if auth_method is not IntegrationAuthMethod.OAUTH2:
+        raise OnyxError(OnyxErrorCode.INVALID_INPUT, f"{app.name} signs in with OAuth.")
+    if oauth_client is None:
+        return OAuthClientInput(provider_mode=IntegrationOAuthProviderMode.DISCOVERY)
+    if oauth_client.provider_mode is not IntegrationOAuthProviderMode.DISCOVERY:
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT,
+            f"{app.name} publishes its OAuth settings. Send only the client ID "
+            "and secret, with the discovery provider mode.",
+        )
+    return oauth_client
+
+
+class _ServerPlan(BaseModel):
+    """What one ``mcp_server`` row of an integration becomes: a row to make
+    when ``server_id`` is None."""
+
+    server_id: int | None
+    product_key: str | None
+    name: str | None
+    url: str
+    enabled: bool
+
+
+def _plan_mcp_servers(
+    config: McpServerConfigInput,
+    app: McpApp | None,
+    servers: Sequence[MCPServer],
+    client_id: str | None,
+    *,
+    new: bool,
+) -> list[_ServerPlan]:
+    """The servers of an MCP integration after a create (``new``) or an
+    update: the one at the server URL, or the products of the app. A product
+    has a row only once it was on: on a create each product that is on by
+    default, on an update a product that the request turns on. A
+    product that the request leaves out keeps its row. A row of a product
+    that the catalog no longer has stays, so the admin can turn it off. With
+    Onyx's own client (no ``client_id`` of the integration's own), a
+    product stays on the catalog's host and can be on only when
+    ``product_allowed``."""
+    if app is None:
+        if config.server_url is None:
+            raise OnyxError(OnyxErrorCode.INVALID_INPUT, "Send a server URL.")
+        validate_mcp_url(config.server_url, "server_url", require_https=False)
+        return [
+            _ServerPlan(
+                server_id=servers[0].id if servers else None,
+                product_key=None,
+                name=None,
+                url=config.server_url,
+                enabled=True,
+            )
+        ]
+    onyx = uses_onyx_client(app, client_id)
+    rows = {server.product_key: server for server in servers}
+    chosen = {product.key: product for product in config.products or []}
+    unknown = sorted(
+        set(chosen) - {product.key for product in app.products} - set(rows)
+    )
+    if unknown:
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT,
+            f"{app.name} has no product {', '.join(unknown)}.",
+        )
+    plans: list[_ServerPlan] = []
+    for key in [
+        *(product.key for product in app.products),
+        *(key for key in rows if key is not None and app.product(key) is None),
+    ]:
+        product = app.product(key)
+        row = rows.get(key)
+        request = chosen.get(key)
+        if request is not None:
+            enabled = request.enabled
+        elif row is not None:
+            enabled = row.enabled
+        else:
+            enabled = (
+                product is not None
+                and new
+                and product.default_on
+                and product_allowed(product, onyx)
+            )
+        if row is None and not enabled:
+            continue
+        url = (request.url if request is not None else None) or (
+            row.server_url if row is not None else product.url if product else ""
+        )
+        validate_mcp_url(url, "url", require_https=False)
+        if onyx and (
+            product is None or urlparse(url).hostname != urlparse(product.url).hostname
+        ):
+            raise OnyxError(
+                OnyxErrorCode.INVALID_INPUT,
+                f"Onyx's {app.name} client signs in only to the catalog's "
+                f"products at their hosts: {key}.",
+            )
+        if enabled and product is not None and not product_allowed(product, onyx):
+            raise OnyxError(
+                OnyxErrorCode.INVALID_INPUT,
+                f"Onyx's {app.name} client cannot use {product.name}. Turn it "
+                "off, or use your own OAuth client.",
+            )
+        plans.append(
+            _ServerPlan(
+                server_id=row.id if row is not None else None,
+                product_key=key,
+                name=product.name if product is not None else None,
+                url=url,
+                enabled=enabled,
+            )
+        )
+    return plans
+
+
+def _apply_server_plans(
+    integration: Integration,
+    config: McpServerConfigInput,
+    plans: Sequence[_ServerPlan],
+    servers: Sequence[MCPServer],
+    owner_email: str,
+    db_session: Session,
+) -> bool:
+    """Write the servers of an MCP integration. A server that went off, or
+    whose URL or transport changed, loses its actions; its policies stay. Returns whether the tools need a sync: a server came on,
+    or its URL or transport changed."""
+    by_id = {server.id: server for server in servers}
+    needs_sync = False
+    for plan in plans:
+        server = by_id.get(plan.server_id) if plan.server_id is not None else None
+        if server is None:
+            create_mcp_server_row__no_commit(
+                integration_id=integration.id,
+                name=plan.name or integration.name,
+                description=integration.description,
+                owner_email=owner_email,
+                server_url=plan.url,
+                transport=config.transport,
+                sends_chat_file_ids=bool(config.sends_chat_file_ids),
+                db_session=db_session,
+                product_key=plan.product_key,
+                enabled=plan.enabled,
+            )
+            needs_sync |= plan.enabled
+            continue
+        changed = (
+            plan.url != server.server_url or server.transport is not config.transport
+        )
+        needs_sync |= plan.enabled and (changed or not server.enabled)
+        if changed or not plan.enabled:
+            delete_mcp_server_actions__no_commit(server.id, db_session)
+        server.server_url = plan.url
+        server.enabled = plan.enabled
+        server.transport = config.transport
+        if config.sends_chat_file_ids is not None:
+            server.sends_chat_file_ids = config.sends_chat_file_ids
+    db_session.flush()
+    return needs_sync
 
 
 # The shapes the playground caps per tenant, and the cap each counts against.
@@ -1138,6 +1434,16 @@ def create_integration__no_commit(
     auth_method = (
         None if request.auth_mode is IntegrationAuthMode.NONE else request.auth_method
     )
+    mcp_app = (
+        _mcp_app_or_400(config.preset)
+        if isinstance(config, McpServerConfigInput) and config.preset is not None
+        else None
+    )
+    oauth_client = (
+        _app_oauth_client(mcp_app, auth_method, request.oauth_client)
+        if mcp_app is not None
+        else request.oauth_client
+    )
     header_template = request.header_template
     _check_template_fits(auth_method, header_template)
     if (
@@ -1153,7 +1459,7 @@ def create_integration__no_commit(
         auth_mode=request.auth_mode,
         auth_method=auth_method,
         header_template=header_template,
-        oauth_client=request.oauth_client,
+        oauth_client=oauth_client,
         has_stored_client=False,
     )
     org_credentials = (
@@ -1164,7 +1470,17 @@ def create_integration__no_commit(
     if isinstance(config, McpServerConfigInput):
         # A STDIO server's "URL" is a command, so the transport goes first.
         _validate_mcp_transport(config.transport)
-        validate_mcp_url(config.server_url, "server_url", require_https=False)
+    plans = (
+        _plan_mcp_servers(
+            config,
+            mcp_app,
+            [],
+            oauth_client.client_id if oauth_client else None,
+            new=True,
+        )
+        if isinstance(config, McpServerConfigInput)
+        else []
+    )
     openapi = (
         _openapi_document(config, None, title=name, description=request.description)
         if isinstance(config, OpenApiConfigInput)
@@ -1175,13 +1491,16 @@ def create_integration__no_commit(
         if isinstance(config, GraphQLConfigInput)
         else None
     )
-    mcp_actions: McpServerActions | None = None
+    mcp_listing: MCPToolListing | None = None
     if (
         isinstance(config, McpServerConfigInput)
+        and config.server_url is not None
         and request.auth_mode is IntegrationAuthMode.NONE
     ):
         try:
-            mcp_actions = _discover_new_server(name, config, header_template, user)
+            mcp_listing = _discover_new_server(
+                name, config.server_url, config.transport, header_template, user
+            )
         except OnyxError as error:
             if (
                 not save_unreachable_server
@@ -1192,21 +1511,10 @@ def create_integration__no_commit(
                 "Saving MCP integration %s with no actions: %s", name, error.detail
             )
 
-    mcp_server_id: int | None = None
     tool_id: int | None = None
     external_app_id: int | None = None
     api_app_id: int | None = None
-    if isinstance(config, McpServerConfigInput):
-        mcp_server_id = create_mcp_server_row__no_commit(
-            name=name,
-            description=request.description,
-            owner_email=user.email,
-            server_url=config.server_url,
-            transport=config.transport,
-            sends_chat_file_ids=bool(config.sends_chat_file_ids),
-            db_session=db_session,
-        ).id
-    elif openapi is not None:
+    if openapi is not None:
         tool_id = create_openapi_tool_row__no_commit(
             name=name,
             description=request.description,
@@ -1250,19 +1558,30 @@ def create_integration__no_commit(
             else None
         ),
         header_template=header_template,
-        mcp_server_id=mcp_server_id,
         external_app_id=external_app_id,
         tool_id=tool_id,
         api_app_id=api_app_id,
+        mcp_app=mcp_app.key if mcp_app is not None else None,
         db_session=db_session,
     )
     if openapi is not None:
         write_openapi_document__no_commit(integration, *openapi, db_session)
+    mcp_actions: McpServerActions | None = None
+    if isinstance(config, McpServerConfigInput):
+        _apply_server_plans(integration, config, plans, [], user.email, db_session)
+        if mcp_listing is not None:
+            mcp_actions = McpServerActions(
+                actions=mcp_action_specs(
+                    mcp_listing.tools,
+                    load_mcp_server_config(integration, db_session).endpoints[0],
+                ),
+                instructions=mcp_listing.instructions,
+            )
 
-    if auth_method in _OAUTH_CLIENT_METHODS and request.oauth_client:
+    if auth_method in _OAUTH_CLIENT_METHODS and oauth_client:
         _write_oauth_client(
             integration,
-            request.oauth_client,
+            oauth_client,
             shape,
             org_credentials,
             keep_secret=False,
@@ -1310,23 +1629,35 @@ def _apply_config(
     if isinstance(config, McpServerConfigInput):
         # A STDIO server's "URL" is a command, so the transport goes first.
         _validate_mcp_transport(config.transport)
-        validate_mcp_url(config.server_url, "server_url", require_https=False)
-        server = get_mcp_server_for_integration(integration.id, db_session)
-        if server is None:
-            raise OnyxError(OnyxErrorCode.NOT_FOUND, "The MCP server is missing.")
-        changed = (server.server_url, server.transport) != (
-            config.server_url,
-            config.transport,
+        if config.preset != integration.mcp_app:
+            raise OnyxError(
+                OnyxErrorCode.INVALID_INPUT,
+                "An MCP server cannot become another MCP app.",
+            )
+        servers = list_mcp_servers(integration.id, db_session)
+        app = MCP_APPS.get(config.preset) if config.preset is not None else None
+        if app is not None and oauth_client is not None:
+            _app_oauth_client(app, integration.auth_method, oauth_client)
+        stored_client = get_oauth_client(db_session, integration.id)
+        plans = _plan_mcp_servers(
+            config,
+            app,
+            servers,
+            oauth_client.client_id
+            if oauth_client is not None
+            else read_oauth_client(stored_client).client_id
+            if stored_client is not None
+            else None,
+            new=False,
         )
-        server.server_url = config.server_url
-        server.transport = config.transport
+        changed = _apply_server_plans(
+            integration, config, plans, servers, integration.name, db_session
+        )
         if changed:
-            # A cache hint of the old server must not hold back the new one.
+            # A cache hint of the old servers must not hold back the new ones.
             get_cache_backend().delete(
                 f"{_MCP_ACTIONS_REFRESH_KEY_PREFIX}{integration.id}"
             )
-        if config.sends_chat_file_ids is not None:
-            server.sends_chat_file_ids = config.sends_chat_file_ids
         return changed
     if isinstance(config, OpenApiConfigInput):
         stored = get_api_app_for_integration(integration.id, db_session)
@@ -1503,11 +1834,15 @@ def update_integration__no_commit(
             db_session=db_session,
         )
 
-    needs_sync = False
-    if "config" in fields and request.config is not None:
-        needs_sync = _apply_config(
-            integration, shape, request.config, request.oauth_client, db_session
-        )
+    config = request.config if "config" in fields else None
+    if config is None and integration.mcp_app is not None and "oauth_client" in fields:
+        # A new client checks the products and URLs that it can serve.
+        config = McpServerConfigInput(preset=integration.mcp_app)
+    needs_sync = (
+        _apply_config(integration, shape, config, request.oauth_client, db_session)
+        if config is not None
+        else False
+    )
     db_session.flush()
 
     new_token = _apply_sign_in_change(
@@ -1559,9 +1894,9 @@ def _apply_sign_in_change(
 def _reload_mcp_actions(
     integration: Integration, user: User, db_session: Session
 ) -> None:
-    """The actions of a changed MCP server. A server that does not answer
-    with the current credential leaves no actions until a refresh, so the
-    old server's actions do not stay. Their policies stay for the refresh."""
+    """The actions of a changed MCP integration. A server that does not
+    answer keeps the actions it has; a server whose URL changed has none
+    until it answers. Their policies stay."""
     try:
         with _reaching(integration.name):
             listing = fetch_mcp_actions(integration, user, db_session)
@@ -1571,15 +1906,8 @@ def _reload_mcp_actions(
             integration.id,
             error.detail,
         )
-        replace_integration_actions__no_commit(
-            integration.id,
-            IntegrationActionSource.MCP,
-            [],
-            db_session,
-            keep_policies=True,
-        )
         return
-    _save_mcp_actions(integration.id, listing, db_session)
+    _save_mcp_actions(integration.id, listing, db_session, keep_policies=True)
 
 
 def delete_integration_for_user__no_commit(
@@ -1598,23 +1926,77 @@ def delete_integration_for_user__no_commit(
     delete_integration__no_commit(integration, db_session)
 
 
+def _setup_problem(
+    integration: Integration, status: IntegrationStatus
+) -> IntegrationStateReason | None:
+    """Why only an admin can make the integration work for anyone: its setup
+    is not done, or the organization account of a shared sign-in does not
+    work. ``status`` is of the organization account, or of the user."""
+    if status.state is ConnectionState.NOT_SET_UP:
+        return IntegrationStateReason.NOT_SET_UP
+    if (
+        integration.auth_mode is IntegrationAuthMode.SHARED
+        and status.state is not ConnectionState.CONNECTED
+    ):
+        return IntegrationStateReason.ORGANIZATION_NOT_CONNECTED
+    return None
+
+
+_RECONNECT_REASONS = {
+    SIGN_IN_EXPIRED_REASON: IntegrationStateReason.SIGN_IN_EXPIRED,
+    SIGN_IN_REJECTED_REASON: IntegrationStateReason.SIGN_IN_REVOKED,
+    SIGN_IN_SETTINGS_CHANGED_REASON: IntegrationStateReason.SIGN_IN_SETTINGS_CHANGED,
+    SCOPE_INSUFFICIENT_REASON: IntegrationStateReason.NEEDS_MORE_ACCESS,
+}
+
+
 def member_state(
     state: UserIntegrationState | None,
     integration: Integration,
     status: IntegrationStatus,
-) -> MemberIntegrationState:
-    """The one rule for what a user gets from an integration. ``state`` is
-    None when the user has no access. ``status`` is the connection status
-    for the user."""
+) -> tuple[MemberIntegrationState, IntegrationStateReason | None, str | None]:
+    """The one rule for what a user gets from an integration: the state, why
+    it is not connected, and the service's own words. ``state`` is None
+    when the user has no access. ``status`` is the connection status for
+    the user: of the organization account when the integration has one."""
     if state is None:
-        return MemberIntegrationState.NO_ACCESS
+        return (
+            MemberIntegrationState.NOT_AVAILABLE,
+            IntegrationStateReason.NO_ACCESS,
+            None,
+        )
     if not integration.enabled:
-        return MemberIntegrationState.TURNED_OFF
+        return (
+            MemberIntegrationState.NOT_AVAILABLE,
+            IntegrationStateReason.TURNED_OFF_BY_ADMIN,
+            None,
+        )
+    problem = _setup_problem(integration, status)
+    if problem is not None:
+        return MemberIntegrationState.NOT_AVAILABLE, problem, None
     if not state.turned_on:
-        return MemberIntegrationState.TURN_ON
+        return (
+            MemberIntegrationState.NOT_CONNECTED,
+            IntegrationStateReason.TURNED_OFF
+            if state.choice is False
+            else IntegrationStateReason.NEVER_CONNECTED,
+            None,
+        )
+    if status.state is ConnectionState.NEEDS_RECONNECT:
+        return (
+            MemberIntegrationState.NOT_CONNECTED,
+            _RECONNECT_REASONS.get(
+                status.reason or "", IntegrationStateReason.SIGN_IN_EXPIRED
+            ),
+            status.reason,
+        )
     if status.state is not ConnectionState.CONNECTED:
-        return MemberIntegrationState.SIGN_IN
-    return MemberIntegrationState.ON
+        return (
+            MemberIntegrationState.NOT_CONNECTED,
+            IntegrationStateReason.NEVER_CONNECTED,
+            None,
+        )
+    return MemberIntegrationState.CONNECTED, None, None
 
 
 def _access_views(
@@ -1630,8 +2012,15 @@ def _access_views(
     views: dict[int, IntegrationAccess] = {}
     for integration in integrations:
         state = states.get(integration.id)
+        member, reason, message = member_state(
+            state, integration, statuses[integration.id]
+        )
         views[integration.id] = IntegrationAccess(
-            state=member_state(state, integration, statuses[integration.id]),
+            state=member,
+            reason=reason,
+            message=message,
+            required=state is not None
+            and state.installation_policy is PluginInstallationPolicy.REQUIRED,
             installation_policy=(
                 state.installation_policy
                 if state is not None
@@ -1706,12 +2095,18 @@ def action_views(
 
 def _setup_reason(
     integration: Integration, oauth_client: IntegrationOAuthClient | None
-) -> str:
+) -> tuple[IntegrationStateReason, str]:
     if header_template_missing(integration):
-        return "Add the header template."
+        return (
+            IntegrationStateReason.MISSING_HEADER_TEMPLATE,
+            "Add the header template.",
+        )
     if not oauth_client_configured(integration, oauth_client):
-        return "Add the OAuth client ID."
-    return "Connect the account of the organization."
+        return IntegrationStateReason.MISSING_CLIENT, "Add the OAuth client ID."
+    return (
+        IntegrationStateReason.ORGANIZATION_NOT_CONNECTED,
+        "Connect the account of the organization.",
+    )
 
 
 _SIGN_IN_CHANGED_ADMIN_REASON = (
@@ -1757,7 +2152,9 @@ def _organization_statuses(
     for integration in not_set_up:
         statuses[integration.id] = statuses[integration.id].model_copy(
             update={
-                "reason": _setup_reason(integration, oauth_clients.get(integration.id))
+                "reason": _setup_reason(integration, oauth_clients.get(integration.id))[
+                    1
+                ]
             }
         )
     return statuses
@@ -1789,6 +2186,48 @@ def _owner_emails(
     }
 
 
+def _admin_state(
+    integration: Integration,
+    organization: IntegrationStatus,
+    oauth_client: IntegrationOAuthClient | None,
+    servers: Sequence[MCPServer],
+) -> tuple[AdminIntegrationState, IntegrationStateReason | None, str | None]:
+    """The state of an integration for admins, what its setup needs, and the
+    service's own words."""
+    problem = _setup_problem(integration, organization)
+    if problem is IntegrationStateReason.NOT_SET_UP:
+        return (
+            AdminIntegrationState.NEEDS_SETUP,
+            _setup_reason(integration, oauth_client)[0],
+            None,
+        )
+    if problem is not None:
+        return AdminIntegrationState.NEEDS_SETUP, problem, organization.reason
+    app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
+    onyx = app is not None and uses_onyx_client(
+        app, read_oauth_client(oauth_client).client_id if oauth_client else None
+    )
+    if app is not None and any(
+        server.enabled
+        and (product := app.product(server.product_key)) is not None
+        and not product_allowed(product, onyx)
+        for server in servers
+    ):
+        return (
+            AdminIntegrationState.NEEDS_SETUP,
+            IntegrationStateReason.NEEDS_OWN_CLIENT,
+            None,
+        )
+    if (
+        not integration.enabled
+        or integration.installation_policy is PluginInstallationPolicy.NOT_AVAILABLE
+    ):
+        return AdminIntegrationState.OFF, None, None
+    if integration.installation_policy is PluginInstallationPolicy.REQUIRED:
+        return AdminIntegrationState.REQUIRED, None, None
+    return AdminIntegrationState.AVAILABLE, None, None
+
+
 def _admin_views(
     user: User,
     integrations: Collection[Integration],
@@ -1814,10 +2253,19 @@ def _admin_views(
     action_counts = count_actions(
         [integration.id for integration in integrations], db_session
     )
+    ids = [integration.id for integration in integrations]
+    oauth_clients = get_oauth_clients(db_session, ids)
+    servers = list_mcp_servers_by_integration(
+        [i.id for i in integrations if i.mcp_app is not None], db_session
+    )
     views: list[AdminIntegration] = []
     for integration in integrations:
-        org_status = statuses[integration.id]
-        needs_setup = org_status.state is ConnectionState.NOT_SET_UP
+        state, reason, message = _admin_state(
+            integration,
+            statuses[integration.id],
+            oauth_clients.get(integration.id),
+            servers.get(integration.id, []),
+        )
         shape, preset_id = shapes[integration.id]
         can_manage = manages_integration(user, integration)
         views.append(
@@ -1835,10 +2283,11 @@ def _admin_views(
                 access=access[integration.id],
                 created_by_email=owner_emails.get(integration.id),
                 action_count=action_counts[integration.id],
-                needs_setup=needs_setup,
-                setup_reason=org_status.reason if needs_setup else None,
+                state=state,
+                reason=reason,
+                message=message,
                 organization_status=(
-                    org_status
+                    statuses[integration.id]
                     if integration.auth_mode is IntegrationAuthMode.SHARED
                     else None
                 ),
@@ -1876,13 +2325,70 @@ def _config_view(
     integration: Integration, shape: IntegrationShape, db_session: Session
 ) -> IntegrationConfigView:
     if shape is IntegrationShape.MCP_SERVER:
-        server = get_mcp_server_for_integration(integration.id, db_session)
-        if server is None:
+        sign_in = load_mcp_server_config(integration, db_session).sign_in_endpoint
+        mcp_app = (
+            MCP_APPS.get(integration.mcp_app)
+            if integration.mcp_app is not None
+            else None
+        )
+        # An app whose products were never on has no server rows yet.
+        if sign_in is None and mcp_app is None:
             raise OnyxError(OnyxErrorCode.NOT_FOUND, "The MCP server is missing.")
-        return McpServerConfigInput(
-            server_url=server.server_url,
-            transport=server.transport or MCPTransport.STREAMABLE_HTTP,
-            sends_chat_file_ids=server.sends_chat_file_ids,
+        client_row = get_oauth_client(db_session, integration.id)
+        onyx = mcp_app is not None and uses_onyx_client(
+            mcp_app,
+            read_oauth_client(client_row).client_id if client_row is not None else None,
+        )
+        loaded = {
+            action.mcp_server_id
+            for action in list_integration_actions(integration.id, db_session)
+        }
+        rows = {
+            server.product_key: server
+            for server in list_mcp_servers(integration.id, db_session)
+        }
+        products: list[McpAppProductView] = []
+        for product in mcp_app.products if mcp_app is not None else ():
+            server = rows.get(product.key)
+            allowed = product_allowed(product, onyx)
+            products.append(
+                McpAppProductView(
+                    key=product.key,
+                    name=product.name,
+                    url=server.server_url if server is not None else product.url,
+                    enabled=server is not None and server.enabled,
+                    allowed=allowed,
+                    reason=(
+                        IntegrationStateReason.NEEDS_OWN_CLIENT
+                        if not allowed
+                        else IntegrationStateReason.TOOLS_NOT_LOADED
+                        if server is not None
+                        and server.enabled
+                        and server.id not in loaded
+                        else None
+                    ),
+                )
+            )
+        products.extend(
+            McpAppProductView(
+                key=key,
+                name=server.name,
+                url=server.server_url,
+                enabled=server.enabled,
+                allowed=True,
+                reason=IntegrationStateReason.REMOVED_FROM_CATALOG,
+            )
+            for key, server in rows.items()
+            if key is not None and mcp_app is not None and mcp_app.product(key) is None
+        )
+        return McpServerConfigView(
+            server_url=sign_in.url if sign_in is not None else products[0].url,
+            transport=(sign_in.transport if sign_in is not None else None)
+            or MCPTransport.STREAMABLE_HTTP,
+            sends_chat_file_ids=sign_in is not None and sign_in.sends_chat_file_ids,
+            preset=integration.mcp_app,
+            products=products,
+            uses_onyx_client=onyx,
         )
     if shape is IntegrationShape.OPENAPI:
         api_app = get_api_app_for_integration(integration.id, db_session)
@@ -2164,14 +2670,15 @@ def _refresh_mcp_actions(integration_id: int, token: str) -> None:
 def load_unloaded_mcp_actions(
     integration_id: int, user: User, db_session: Session
 ) -> None:
-    """Load the actions of an MCP server that has none, with the sign-in that
-    `user` just saved, so the chat that asked to connect gets its tools. A
-    server that does not answer keeps none until a refresh."""
+    """Load the actions of an MCP server when one of its endpoints has none,
+    with the sign-in that `user` just saved, so the chat that asked to
+    connect gets its tools. A server that does not answer keeps what it has
+    until a refresh."""
     integration = get_integration_by_id(integration_id, db_session)
     if (
         integration is None
         or integration.kind is not IntegrationKind.MCP
-        or list_integration_actions(integration_id, db_session)
+        or not _has_endpoint_without_actions(integration, db_session)
     ):
         return
     target = _mcp_target(integration_id, db_session)
@@ -2189,9 +2696,9 @@ def load_unloaded_mcp_actions(
     # Discovery ran before the lock. Under it, another sign-in that loaded
     # the actions meanwhile, or a changed server, keeps what is stored.
     lock_integration__no_commit(integration_id, db_session)
-    if _mcp_target(
-        integration_id, db_session
-    ) == target and not list_integration_actions(integration_id, db_session):
+    if _mcp_target(integration_id, db_session) == target and (
+        _has_endpoint_without_actions(integration, db_session)
+    ):
         # A member's server can list fewer tools than the admin's, so the
         # admin policies of the missing ones stay.
         replace_integration_actions__no_commit(
@@ -2200,6 +2707,7 @@ def load_unloaded_mcp_actions(
             listing.actions,
             db_session,
             keep_policies=True,
+            keep_mcp_server_ids=listing.failed_server_ids,
         )
     db_session.commit()
 
@@ -2284,7 +2792,7 @@ def _member_views(
         [
             integration.id
             for integration in integrations
-            if integration.mcp_server_id is not None
+            if integration.kind is IntegrationKind.MCP
         ],
         db_session,
     )
@@ -2293,7 +2801,11 @@ def _member_views(
     for integration in integrations:
         shape, preset_id = shapes[integration.id]
         app = external_apps.get(integration.id)
-        server = mcp_servers.get(integration.id)
+        servers = mcp_servers.get(integration.id, [])
+        server = next(
+            (server for server in servers if server.enabled),
+            servers[0] if servers else None,
+        )
         views.append(
             MemberIntegration(
                 id=integration.id,
@@ -2314,6 +2826,9 @@ def _member_views(
                 mcp_server_id=server.id if server is not None else None,
                 server_url=server.server_url if server is not None else None,
                 extra_server_urls=list(integration.extra_server_urls),
+                mcp_server_urls=[
+                    server.server_url for server in servers if server.enabled
+                ],
             )
         )
     return views

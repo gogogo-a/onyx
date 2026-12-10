@@ -1,5 +1,5 @@
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -30,7 +30,7 @@ from onyx.db.enums import (
 from onyx.db.integration import (
     get_api_app_for_integration,
     get_external_app_for_integration,
-    get_mcp_server_for_integration,
+    list_mcp_servers,
     lock_integration__no_commit,
 )
 from onyx.db.integration_connection import (
@@ -82,6 +82,13 @@ from onyx.integrations.connection_models import (
     read_oauth_client,
     secret_fingerprint,
 )
+from onyx.integrations.mcp_apps import (
+    MCP_APPS,
+    McpApp,
+    load_mcp_server_config,
+    onyx_client,
+    uses_onyx_client,
+)
 from onyx.oauth.authorization_attempt import canonical_json_fingerprint
 from onyx.server.features.integrations.models import CredentialField
 from onyx.server.features.mcp.models import (
@@ -96,6 +103,7 @@ from onyx.server.features.mcp.oauth import (
     oauth_token_from_response,
     oauth_token_from_secret,
 )
+from onyx.server.features.mcp.oauth_discovery import discover_servers_scopes
 from onyx.server.features.mcp.ssrf import mcp_ssrf_httpx_client_factory
 from onyx.server.security.models import outbound_ssrf_params
 from onyx.server.security.store import get_security_settings
@@ -1019,13 +1027,56 @@ def _connect_client_credentials_under_lock(
     return None
 
 
+def onyx_app_of(
+    integration: Integration, oauth_client: IntegrationOAuthClient
+) -> McpApp | None:
+    """The catalog app of an integration that signs in with Onyx's own
+    client, else None."""
+    app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
+    if app is None or not uses_onyx_client(
+        app, read_oauth_client(oauth_client).client_id
+    ):
+        return None
+    return app
+
+
+def mcp_sign_in_scopes(
+    server_urls: Sequence[str], onyx_app: McpApp | None
+) -> list[str]:
+    """The scopes that a discovery sign-in of an MCP integration asks for:
+    the scopes that each server that is on asks for. With Onyx's own client
+    (``onyx_app``), only the ones that it is approved for. Calls each
+    server, so the caller holds no database transaction."""
+    scopes = run_async_sync_no_cancel(discover_servers_scopes(server_urls))
+    if onyx_app is None:
+        return scopes
+    return [scope for scope in scopes if scope in (onyx_app.onyx_client_scopes or ())]
+
+
 def sign_in_host(integration: Integration, db_session: Session) -> str | None:
-    """Where the credentials go: the MCP server URL, or the OpenAPI server
-    URL, the GraphQL endpoint URL, the app URL patterns and the preset host
-    values."""
+    """Where the credentials go: the catalog app, or the URLs of the MCP
+    servers, on or off, or
+    the OpenAPI server URL, the GraphQL endpoint URL, the app URL patterns
+    and the preset host values. A server that an admin turns on or off keeps
+    the host, so turning a server off keeps the connections."""
+    if integration.kind is IntegrationKind.MCP and integration.mcp_app is not None:
+        # A token of a catalog app depends on its authorization server and
+        # client, not on which products are on or where they are, so a
+        # product change keeps the connections.
+        app = MCP_APPS.get(integration.mcp_app)
+        return canonical_json_fingerprint(
+            {
+                "mcp_app": integration.mcp_app,
+                "authorization_server": app.authorization_server if app else None,
+            }
+        )
     if integration.kind is IntegrationKind.MCP:
-        mcp_server = get_mcp_server_for_integration(integration.id, db_session)
-        return mcp_server.server_url if mcp_server is not None else None
+        urls = sorted(
+            server.server_url for server in list_mcp_servers(integration.id, db_session)
+        )
+        if len(urls) <= 1:
+            return urls[0] if urls else None
+        return canonical_json_fingerprint({"mcp_server_urls": urls})
     destinations: dict[str, JsonValue] = {}
     api_app = get_api_app_for_integration(integration.id, db_session)
     if api_app is not None and api_app.openapi_document is not None:
@@ -1129,14 +1180,14 @@ def _refresh_with_mcp_sdk(
     oauth_client: IntegrationOAuthClient,
     db_session: Session,
 ) -> RefreshedGrant:
-    mcp_server = get_mcp_server_for_integration(integration.id, db_session)
-    if mcp_server is None:
+    endpoint = load_mcp_server_config(integration, db_session).sign_in_endpoint
+    if endpoint is None:
         raise _RefreshTemporaryError("the integration has no MCP server")
     storage = IntegrationTokenStorage(
         integration.id, connection.user_id, cimd_enabled=oauth_client.cimd_enabled
     )
     provider = make_integration_oauth_provider(
-        integration_mcp_server_connection(mcp_server, integration, oauth_client),
+        integration_mcp_server_connection(endpoint, integration, oauth_client),
         storage,
     )
     try:
@@ -1167,9 +1218,17 @@ def oauth_client_configured(
     if integration.auth_method is IntegrationAuthMethod.CLIENT_CREDENTIALS:
         client_id, client_secret = _client_credentials(oauth_client)
         return bool(oauth_client.token_url and client_id and client_secret)
-    if oauth_client.provider_mode is IntegrationOAuthProviderMode.DISCOVERY:
-        return True
     client_id, _ = _client_credentials(oauth_client)
+    if oauth_client.provider_mode is IntegrationOAuthProviderMode.DISCOVERY:
+        # A catalog app with no automatic registration needs a client: its
+        # own, or Onyx's where the deployment has one.
+        app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app else None
+        return not (
+            app is not None
+            and app.needs_oauth_client
+            and client_id is None
+            and onyx_client(app) is None
+        )
     return client_id is not None
 
 

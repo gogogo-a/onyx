@@ -1,0 +1,175 @@
+"""The MCP server link moves from integration.mcp_server_id to
+mcp_server.integration_id, each MCP action records its server, and an
+integration whose server was shared with a group can be deleted. A
+downgrade drops an app that has no server."""
+
+from collections.abc import Generator
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import Connection, Engine, create_engine, text
+
+from onyx.configs.app_configs import (
+    POSTGRES_DB,
+    POSTGRES_HOST,
+    POSTGRES_PASSWORD,
+    POSTGRES_PORT,
+    POSTGRES_USER,
+)
+from onyx.db.engine.sql_engine import SYNC_DB_API, build_connection_string
+from tests.integration.common_utils.reset import downgrade_postgres, upgrade_postgres
+
+BEFORE = "a3c5e7f9b1d2"
+
+
+@pytest.fixture
+def engine() -> Generator[Engine, None, None]:
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+    downgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision=BEFORE)
+    engine = create_engine(
+        build_connection_string(
+            db=POSTGRES_DB,
+            user=POSTGRES_USER,
+            password=POSTGRES_PASSWORD,
+            host=POSTGRES_HOST,
+            port=POSTGRES_PORT,
+            db_api=SYNC_DB_API,
+        )
+    )
+    try:
+        yield engine
+    finally:
+        upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+        engine.dispose()
+
+
+def _insert_server(conn: Connection, name: str) -> int:
+    return conn.execute(
+        text(
+            "INSERT INTO mcp_server (owner, name, server_url, status, "
+            "available_in_craft, is_public, sends_chat_file_ids, "
+            "oauth_provider_mode, oauth_cimd_enabled) VALUES "
+            "('admin@example.com', :name, 'https://mcp.example.com/mcp', "
+            "'CREATED', false, true, false, 'AUTO_DISCOVERY', true) RETURNING id"
+        ),
+        {"name": name},
+    ).scalar_one()
+
+
+def test_upgrade_moves_the_server_link_and_tags_the_actions(engine: Engine) -> None:
+    suffix = uuid4().hex[:8]
+    with engine.begin() as conn:
+        server_id = _insert_server(conn, f"linked-{suffix}")
+        orphan_id = _insert_server(conn, f"orphan-{suffix}")
+        integration_id = conn.execute(
+            text(
+                "INSERT INTO integration (kind, name, installation_policy, "
+                "auth_mode, mcp_server_id) VALUES ('mcp', :name, 'AVAILABLE', "
+                "'none', :server_id) RETURNING id"
+            ),
+            {"name": f"linked-{suffix}", "server_id": server_id},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO integration_action (integration_id, key, source, "
+                "display_name) VALUES (:integration_id, 'search', 'mcp', 'Search')"
+            ),
+            {"integration_id": integration_id},
+        )
+        group_id = conn.execute(
+            text(
+                "INSERT INTO user_group (name, is_up_to_date, "
+                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+            ),
+            {"name": f"mcp-group-{suffix}"},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO mcp_server__user_group (mcp_server_id, user_group_id) "
+                "VALUES (:server_id, :group_id)"
+            ),
+            {"server_id": server_id, "group_id": group_id},
+        )
+
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(
+                text(
+                    "SELECT s.integration_id, s.enabled, s.product_key, i.mcp_app "
+                    "FROM mcp_server s JOIN integration i ON i.id = s.integration_id "
+                    "WHERE s.id = :id"
+                ),
+                {"id": server_id},
+            ).one() == (integration_id, True, None, None)
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM mcp_server WHERE id = :id"),
+                    {"id": orphan_id},
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT mcp_server_id FROM integration_action "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": integration_id},
+                ).scalar_one()
+                == server_id
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_name = 'integration' "
+                        "AND column_name = 'mcp_server_id'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM integration WHERE id = :id"), {"id": integration_id}
+            )
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM mcp_server WHERE id = :id"),
+                    {"id": server_id},
+                ).scalar_one()
+                == 0
+            )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM integration WHERE id = :id"), {"id": integration_id}
+            )
+            conn.execute(
+                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+            )
+
+
+def test_a_downgrade_drops_an_app_with_no_server(engine: Engine) -> None:
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+    with engine.begin() as conn:
+        integration_id = conn.execute(
+            text(
+                "INSERT INTO integration (kind, name, installation_policy, "
+                "auth_mode, mcp_app) VALUES ('mcp', :name, 'AVAILABLE', "
+                "'individual', 'linear') RETURNING id"
+            ),
+            {"name": f"app-{uuid4().hex[:8]}"},
+        ).scalar_one()
+
+    downgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision=BEFORE)
+
+    with engine.connect() as conn:
+        assert (
+            conn.execute(
+                text("SELECT count(*) FROM integration WHERE id = :id"),
+                {"id": integration_id},
+            ).scalar_one()
+            == 0
+        )

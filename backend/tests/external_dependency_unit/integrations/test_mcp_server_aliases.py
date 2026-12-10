@@ -23,6 +23,7 @@ from onyx.db.enums import (
 from onyx.db.integration import (
     count_integration_actions,
     get_integration_by_kind_row,
+    get_integration_of_mcp_server,
 )
 from onyx.db.integration_access import load_integration_group_settings
 from onyx.db.integration_connection import get_connection
@@ -121,9 +122,7 @@ def _upsert(db_session: Session, admin: User, created: list[int], **fields: Any)
 
 
 def _integration(db_session: Session, server_id: int) -> Integration:
-    integration = get_integration_by_kind_row(
-        Integration.mcp_server_id, server_id, db_session
-    )
+    integration = get_integration_of_mcp_server(server_id, db_session)
     assert integration is not None
     return integration
 

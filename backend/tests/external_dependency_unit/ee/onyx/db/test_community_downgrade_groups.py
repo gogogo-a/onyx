@@ -37,7 +37,6 @@ from onyx.db.models import (
     LLMProvider__UserGroup,
     Marketplace,
     MCPServer,
-    MCPServer__UserGroup,
     PermissionGrant,
     Persona,
     Persona__UserFile,
@@ -355,22 +354,23 @@ def _group_shared_integration(
     db_session: Session, group: UserGroup, owner: User | None
 ) -> Integration:
     """A private MCP integration that is shared with the group."""
-    server = MCPServer(
-        owner=owner.email if owner is not None else "gone@example.com",
-        name=f"downgrade-{uuid4().hex[:8]}",
-        server_url="https://example.com/mcp",
-        is_public=False,
-    )
-    db_session.add(server)
-    db_session.flush()
     integration = Integration(
         kind=IntegrationKind.MCP,
         name="downgrade-mcp",
         auth_mode=IntegrationAuthMode.NONE,
-        mcp_server_id=server.id,
         owner_user_id=owner.id if owner is not None else None,
     )
     db_session.add(integration)
+    db_session.flush()
+    db_session.add(
+        MCPServer(
+            integration_id=integration.id,
+            owner=owner.email if owner is not None else "gone@example.com",
+            name=f"downgrade-{uuid4().hex[:8]}",
+            server_url="https://example.com/mcp",
+            is_public=False,
+        )
+    )
     db_session.flush()
     db_session.add(
         Integration__UserGroup(
@@ -518,7 +518,7 @@ def test_downgrade_publishes_from_plugin_group_grants_only(
 
 
 @pytest.mark.usefixtures("tenant_context")
-def test_group_shared_providers_servers_and_skills_become_public(
+def test_group_shared_providers_and_skills_become_public(
     db_session: Session,
 ) -> None:
     try:
@@ -530,26 +530,14 @@ def test_group_shared_providers_servers_and_skills_become_public(
             )
             for _ in range(2)
         ]
-        servers = [
-            MCPServer(
-                owner=owner.email,
-                name=f"downgrade-{uuid4().hex[:8]}",
-                server_url="https://example.com/mcp",
-                is_public=False,
-            )
-            for _ in range(2)
-        ]
         skills = [_make_skill(db_session, owner) for _ in range(2)]
-        db_session.add_all([*providers, *servers])
+        db_session.add_all(providers)
         db_session.flush()
         # The first of each pair is shared with the group. The second is not.
         db_session.add_all(
             [
                 LLMProvider__UserGroup(
                     llm_provider_id=providers[0].id, user_group_id=group.id
-                ),
-                MCPServer__UserGroup(
-                    mcp_server_id=servers[0].id, user_group_id=group.id
                 ),
             ]
         )
@@ -558,13 +546,11 @@ def test_group_shared_providers_servers_and_skills_become_public(
 
         remove_custom_user_groups__no_commit(db_session)
 
-        for row in (*providers, *servers, *skills):
+        for row in (*providers, *skills):
             db_session.refresh(row)
         assert providers[0].is_public
-        assert servers[0].is_public
         assert skills[0].marketplace_id == ORGANIZATION_LIBRARY_ID
         assert not providers[1].is_public
-        assert not servers[1].is_public
         assert skills[1].marketplace_id != ORGANIZATION_LIBRARY_ID
     finally:
         db_session.rollback()

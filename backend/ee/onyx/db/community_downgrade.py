@@ -39,7 +39,6 @@ from onyx.db.models import (
     LLMProvider,
     LLMProvider__UserGroup,
     Marketplace,
-    MCPServer,
     MCPServer__UserGroup,
     PermissionGrant,
     Persona,
@@ -210,17 +209,6 @@ def _make_group_shared_resources_public__no_commit(
             LLMProvider.id.in_(
                 select(LLMProvider__UserGroup.llm_provider_id).where(
                     LLMProvider__UserGroup.user_group_id.in_(group_ids)
-                )
-            )
-        )
-        .values(is_public=True)
-    )
-    db_session.execute(
-        update(MCPServer)
-        .where(
-            MCPServer.id.in_(
-                select(MCPServer__UserGroup.mcp_server_id).where(
-                    MCPServer__UserGroup.user_group_id.in_(group_ids)
                 )
             )
         )

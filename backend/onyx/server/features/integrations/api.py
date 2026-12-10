@@ -24,11 +24,13 @@ from onyx.integrations.connections import (
 )
 from onyx.integrations.service import (
     action_grants,
+    add_member_mcp_app__no_commit,
     agent_catalog,
     get_manageable_integration,
     get_member_integration,
     list_member_integrations,
     load_unloaded_mcp_actions,
+    mcp_app_views,
     member_detail,
     member_view,
     save_connection_fields__no_commit,
@@ -42,6 +44,7 @@ from onyx.server.features.integrations.models import (
     IntegrationEnableRequest,
     IntegrationSharesUpdate,
     IntegrationSharesView,
+    McpAppView,
     MemberIntegration,
     MemberIntegrationDetail,
 )
@@ -60,6 +63,30 @@ def list_integrations_for_member(
     db_session: Session = Depends(get_session),
 ) -> list[MemberIntegration]:
     return list_member_integrations(user, db_session)
+
+
+@router.get("/mcp-apps")
+def list_mcp_apps_for_member(
+    user: User = Depends(_member),
+    db_session: Session = Depends(get_session),
+) -> list[McpAppView]:
+    """The catalog of MCP apps. A member adds one with ``can_add`` through
+    POST /integrations/mcp-apps/{app_key}."""
+    return mcp_app_views(user, db_session, for_admin=False)
+
+
+@router.post("/mcp-apps/{app_key}")
+def add_mcp_app_for_member(
+    app_key: str,
+    user: User = Depends(_member),
+    db_session: Session = Depends(get_session),
+) -> MemberIntegration:
+    """Add a catalog MCP app for the member alone. The member then signs
+    in with POST /integrations/{id}/oauth/start."""
+    integration = add_member_mcp_app__no_commit(user, app_key, db_session)
+    db_session.commit()
+    load_unloaded_mcp_actions(integration.id, user, db_session)
+    return member_view(user, integration, db_session)
 
 
 @router.get("/agent-catalog")

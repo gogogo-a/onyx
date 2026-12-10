@@ -28,8 +28,8 @@ from onyx.db.enums import (
 )
 from onyx.db.integration import (
     count_integration_actions,
-    get_integration_by_kind_row,
-    get_mcp_server_for_integration,
+    get_integration_of_mcp_server,
+    list_mcp_servers,
 )
 from onyx.db.integration_access import (
     load_integration_group_settings,
@@ -126,12 +126,7 @@ def _get_authorized_discovery_url(server_id: int, user: User) -> str:
             server = get_mcp_server_by_id(server_id, db_session)
         except ValueError as error:
             raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found") from error
-        integration = get_integration_by_kind_row(
-            Integration.mcp_server_id, server.id, db_session
-        )
-        if integration is None:
-            raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
-        get_manageable_integration(user, integration.id, db_session)
+        get_manageable_integration(user, server.integration_id, db_session)
         return server.server_url
 
 
@@ -140,19 +135,17 @@ _manager = require_permission(Permission.MANAGE_ACTIONS, allow_scope=True)
 
 
 def _alias_integration(server_id: int, db_session: Session) -> Integration:
-    integration = get_integration_by_kind_row(
-        Integration.mcp_server_id, server_id, db_session
-    )
+    integration = get_integration_of_mcp_server(server_id, db_session)
     if integration is None:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
     return integration
 
 
 def _server_row(integration: Integration, db_session: Session) -> DbMCPServer:
-    server = get_mcp_server_for_integration(integration.id, db_session)
-    if server is None:
+    servers = list_mcp_servers(integration.id, db_session)
+    if len(servers) != 1:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "MCP server not found")
-    return server
+    return servers[0]
 
 
 def _legacy_auth(

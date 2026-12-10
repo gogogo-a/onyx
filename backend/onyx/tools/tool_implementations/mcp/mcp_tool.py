@@ -6,12 +6,13 @@ from uuid import UUID
 from pydantic import JsonValue
 
 from onyx.agents.tools import PendingToolInput, ToolInvocation
-from onyx.db.enums import MCPTransport
+from onyx.db.enums import IntegrationAuthMethod, MCPTransport
 from onyx.integrations.call_credentials import (
     credentials_near_expiry,
     mark_credential_rejected,
     mcp_oauth_provider,
     resolve_fresh_call_credentials,
+    scope_step_up,
 )
 from onyx.integrations.connection_models import ConnectionState
 from onyx.integrations.connections import ConnectionProblem
@@ -32,7 +33,10 @@ from onyx.server.features.mcp.models import (
     OnyxChatMeta,
     merge_mcp_headers,
 )
-from onyx.server.features.mcp.oauth import MCPReauthenticationRequired
+from onyx.server.features.mcp.oauth import (
+    MCPInsufficientScope,
+    MCPReauthenticationRequired,
+)
 from onyx.server.metrics.mcp_client import record_mcp_client_tool_outcome
 from onyx.server.metrics.mcp_common import MCPToolCallStatus
 from onyx.tools.interface import Tool
@@ -73,6 +77,14 @@ _AUTH_ERROR_INDICATORS = (
     "please reconnect to the server",
 )
 
+# A tool error result that says the token lacks a scope. Some servers, such
+# as Google's, report a refused scope in the result instead of an HTTP 403.
+_SCOPE_ERROR_INDICATORS = (
+    "insufficient_scope",
+    "access_token_scope_insufficient",
+    "insufficient authentication scopes",
+)
+
 
 def _normalize_parameters_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
     # Azure OpenAI rejects object schemas that omit `properties` with
@@ -104,6 +116,7 @@ class MCPTool(Tool):
         namespace_description: str | None,
         server_url: str,
         transport: MCPTransport | None,
+        action_key: str,
         tool_name: str,
         tool_description: str,
         tool_definition: dict[str, Any],
@@ -117,8 +130,10 @@ class MCPTool(Tool):
         chat_session_id: UUID | None = None,
         chat_meta: OnyxChatMeta | None = None,
     ) -> None:
-        """`chat_meta`: the chat's values to send in the MCP _meta of each
-        call, for a server with `sends_chat_file_ids`."""
+        """`action_key`: the key of the integration action. `tool_name`: the
+        name the server knows, which a product's action key prefixes.
+        `chat_meta`: the chat's values to send in the MCP _meta of each call,
+        for a server with `sends_chat_file_ids`."""
         self.approval = approval
         # Media in a result become files that the readers of this chat can open.
         self._chat_session_id = chat_session_id
@@ -128,7 +143,7 @@ class MCPTool(Tool):
             else {ONYX_MCP_META_KEY: chat_meta.model_dump(mode="json")}
         )
         self.integration_action = IntegrationActionRef(
-            integration_id=integration_id, action=tool_name
+            integration_id=integration_id, action=action_key
         )
         self._integration_id = integration_id
         self._integration_name = integration_name
@@ -142,13 +157,14 @@ class MCPTool(Tool):
         self._awaits_reconnect = False
 
         self._mcp_tool_name = tool_name
+        self._action_key = action_key
         self._name = normalize_external_tool_name(
             self.code_mode_function_name.qualified
         )
         self._tool_definition = tool_definition
         self._output_schema = output_schema
         self._description = tool_description
-        self._display_name = display_name or tool_name
+        self._display_name = display_name or action_key
 
     @property
     def id(self) -> int | None:
@@ -173,7 +189,7 @@ class MCPTool(Tool):
     @property
     def code_mode_function_name(self) -> CodeModeFunctionName:
         return CodeModeFunctionName(
-            name=self._mcp_tool_name,
+            name=self._action_key,
             namespace=f"mcp__{self._integration_id}__{sanitize_tool_name(self._integration_name)}",
             namespace_description=self._namespace_description,
         )
@@ -215,6 +231,41 @@ class MCPTool(Tool):
             ),
             content=json.dumps(error_result),
             is_error=True,
+        )
+
+    def _scope_refused(
+        self,
+        credentials: CallCredentials,
+        rejected_token_fingerprint: str | None,
+        invocation: ToolInvocation,
+        context: ToolContext,
+    ) -> ToolResult | PendingToolInput:
+        """The server refused the call for a missing scope. The user signs in
+        again when that sign-in would grant more; otherwise the app's client
+        or the admin does not allow the permission."""
+        if scope_step_up(
+            credentials, rejected_token_fingerprint=rejected_token_fingerprint
+        ):
+            return self._sign_in_failed(
+                failed_tool_result(
+                    tool_name=self._name,
+                    integration_id=self._integration_id,
+                    message=f"{self._integration_name} needs more access for the "
+                    f"{self._name} tool. Reconnect {self._integration_name} to "
+                    "grant it.",
+                    status_code=403,
+                    is_auth_error=True,
+                ),
+                invocation,
+                context,
+            )
+        return failed_tool_result(
+            tool_name=self._name,
+            integration_id=self._integration_id,
+            message=f"{self._integration_name} refused the {self._name} tool: the "
+            "OAuth client of the integration, or your admin, does not allow the "
+            "permission that it needs.",
+            status_code=403,
         )
 
     def _sign_in_failed(
@@ -313,6 +364,12 @@ class MCPTool(Tool):
             )
             if tool_result.is_error:
                 logger.info("MCP tool '%s' reported an error", self._name)
+                error_text = json.dumps(view.payload).lower()
+                if credentials.auth_method is IntegrationAuthMethod.OAUTH2 and any(
+                    indicator in error_text for indicator in _SCOPE_ERROR_INDICATORS
+                ):
+                    outcome = MCPToolCallStatus.AUTH_ERROR
+                    return self._scope_refused(credentials, None, invocation, context)
                 message = (
                     view.payload["tool_result"]
                     if view.payload.keys() == {"tool_result"}
@@ -348,6 +405,11 @@ class MCPTool(Tool):
             # Only a sign-in that is now marked rejected can be fixed by the
             # user's reconnect, so only that failure waits for one.
             rejected = False
+            if credentials is not None and isinstance(e, MCPInsufficientScope):
+                outcome = MCPToolCallStatus.AUTH_ERROR
+                return self._scope_refused(
+                    credentials, e.token_fingerprint, invocation, context
+                )
             if credentials is not None and (
                 has_unauthorized_response(e) or rejected_token_fingerprint is not None
             ):

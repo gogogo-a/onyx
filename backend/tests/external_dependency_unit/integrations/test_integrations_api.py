@@ -35,9 +35,9 @@ from onyx.db.integration import (
     get_api_app_for_integration,
     get_external_app_for_integration,
     get_integration_by_kind_row,
-    get_mcp_server_for_integration,
     get_openapi_tool_for_integration,
     list_integration_actions,
+    list_mcp_servers,
 )
 from onyx.db.integration_access import set_integration_preferences__no_commit
 from onyx.db.integration_connection import get_connection, get_oauth_client
@@ -81,6 +81,7 @@ from onyx.integrations.service import check_chat_can_use, load_unloaded_mcp_acti
 from onyx.server.features.integrations import admin_api, api
 from onyx.server.features.integrations.models import (
     ActionGrantsUpdate,
+    AdminIntegrationState,
     ConnectionFieldsRequest,
     CredentialField,
     GraphQLConfigInput,
@@ -89,6 +90,7 @@ from onyx.server.features.integrations.models import (
     IntegrationGroupSettingsUpdate,
     IntegrationInstallationPolicy,
     IntegrationShape,
+    IntegrationStateReason,
     IntegrationUpdate,
     McpServerConfigInput,
     OAuthClientInput,
@@ -209,7 +211,7 @@ def test_create_openapi_makes_integration_tool_and_actions_and_no_plugin(
     assert detail.kind is IntegrationKind.API
     assert detail.shape is IntegrationShape.OPENAPI
     assert detail.credential_fields[0].key == "api_key"
-    assert detail.needs_setup is True
+    assert detail.state is AdminIntegrationState.NEEDS_SETUP
     assert detail.can_manage is True
     tool = get_openapi_tool_for_integration(detail.id, db_session)
     assert tool is not None and tool.openapi_schema == OPENAPI_SPEC
@@ -325,7 +327,7 @@ def test_create_mcp_discovers_tools_of_a_public_server(
     created.add(detail.id)
     fetch.assert_called_once()
     assert detail.kind is IntegrationKind.MCP
-    server = get_mcp_server_for_integration(detail.id, db_session)
+    server = list_mcp_servers(detail.id, db_session)[0]
     assert server is not None and server.server_url == "https://mcp.example.com/mcp"
     assert [a.key for a in list_integration_actions(detail.id, db_session)] == [
         "search"
@@ -795,7 +797,10 @@ def test_delete_removes_the_kind_row(
         )
         db_session.commit()
     kind_rows: list[tuple[type[Any], int | None]] = [
-        (MCPServer, integration.mcp_server_id),
+        *(
+            (MCPServer, server.id)
+            for server in list_mcp_servers(integration.id, db_session)
+        ),
         (ExternalApp, integration.external_app_id),
         (ApiApp, integration.api_app_id),
     ]
@@ -1119,8 +1124,8 @@ def test_per_user_key_mcp_without_a_template_needs_setup(
     created.add(integration.id)
 
     view = admin_api.get_integration_admin(integration.id, admin, db_session)
-    assert view.needs_setup is True
-    assert view.setup_reason == "Add the header template."
+    assert view.state is AdminIntegrationState.NEEDS_SETUP
+    assert view.reason is IntegrationStateReason.MISSING_HEADER_TEMPLATE
     assert (
         integration_status(integration, member, db_session).state
         is not ConnectionState.NOT_SET_UP
@@ -1129,7 +1134,7 @@ def test_per_user_key_mcp_without_a_template_needs_setup(
     integration.header_template = {"X-Api-Key": "{api_key}"}
     db_session.commit()
     view = admin_api.get_integration_admin(integration.id, admin, db_session)
-    assert view.needs_setup is False
+    assert view.state is not AdminIntegrationState.NEEDS_SETUP
 
 
 def test_install_setting_is_locked_until_setup_is_finished(
@@ -1139,7 +1144,7 @@ def test_install_setting_is_locked_until_setup_is_finished(
     install setting cannot change. The chosen setting applies after setup."""
     detail = admin_api.create_integration(_openapi_create(), admin, db_session)
     created.add(detail.id)
-    assert detail.needs_setup is True
+    assert detail.state is AdminIntegrationState.NEEDS_SETUP
     required = IntegrationInstallationPolicy(
         installation_policy=PluginInstallationPolicy.REQUIRED
     )
@@ -1184,8 +1189,8 @@ def test_organization_connection_put_and_delete(
     )
     assert status.state.value == "connected"
     assert (
-        admin_api.get_integration_admin(detail.id, admin, db_session).needs_setup
-        is False
+        admin_api.get_integration_admin(detail.id, admin, db_session).state
+        is not AdminIntegrationState.NEEDS_SETUP
     )
     status = admin_api.delete_organization_connection(detail.id, admin, db_session)
     assert status.state.value == "not_set_up"
@@ -1193,7 +1198,7 @@ def test_organization_connection_put_and_delete(
     view = admin_api.get_integration_admin(detail.id, admin, db_session)
     assert view.organization_status is not None
     assert view.organization_status.reason == "Connect the account of the organization."
-    assert view.setup_reason == view.organization_status.reason
+    assert view.reason is IntegrationStateReason.ORGANIZATION_NOT_CONNECTED
 
 
 def test_admin_view_tells_the_admin_to_reconnect_after_a_sign_in_change(
@@ -1380,6 +1385,8 @@ def test_a_sign_in_loads_the_actions_of_an_mcp_server_that_has_none(
     db_session: Session, admin: User, created: Created
 ) -> None:
     integration = _unloaded_server(db_session, created)
+    server = list_mcp_servers(integration.id, db_session)[0]
+    assert server is not None
     spec = IntegrationActionSpec(
         key="new",
         source=IntegrationActionSource.MCP,
@@ -1387,6 +1394,7 @@ def test_a_sign_in_loads_the_actions_of_an_mcp_server_that_has_none(
         description=None,
         read_only=None,
         default_policy=IntegrationActionPolicyValue.ALLOW,
+        mcp_server_id=server.id,
     )
     with patch(
         "onyx.integrations.service.fetch_mcp_actions",
@@ -1887,7 +1895,7 @@ def test_member_list_carries_the_craft_fields(
     assert set(custom_view.credential_values) == {"token"}
     assert custom_view.credential_values["token"] != "secret-value"
     assert (custom_view.mcp_server_id, custom_view.server_url) == (None, None)
-    server = get_mcp_server_for_integration(mcp.id, db_session)
+    server = list_mcp_servers(mcp.id, db_session)[0]
     assert server is not None
     mcp_view = listed[mcp.id]
     assert (mcp_view.mcp_server_id, mcp_view.server_url) == (
@@ -2692,7 +2700,7 @@ def test_the_custom_tool_alias_refuses_a_spec_over_5_mb(
 # Edits that must not leave stale state
 
 
-def _mcp_spec(key: str) -> IntegrationActionSpec:
+def _mcp_spec(key: str, mcp_server_id: int | None = None) -> IntegrationActionSpec:
     return IntegrationActionSpec(
         key=key,
         source=IntegrationActionSource.MCP,
@@ -2700,13 +2708,14 @@ def _mcp_spec(key: str) -> IntegrationActionSpec:
         description=None,
         read_only=None,
         default_policy=IntegrationActionPolicyValue.ASK,
+        mcp_server_id=mcp_server_id,
     )
 
 
 def test_a_server_url_change_replaces_the_actions_of_the_old_server(
     db_session: Session, admin: User, created: Created
 ) -> None:
-    integration, _ = make_mcp_integration(
+    integration, server = make_mcp_integration(
         db_session,
         server_url="https://old.example.com/mcp",
         name=f"mcp-{uuid4().hex[:8]}",
@@ -2717,7 +2726,7 @@ def test_a_server_url_change_replaces_the_actions_of_the_old_server(
     with patch(
         "onyx.integrations.service.fetch_mcp_actions",
         return_value=McpServerActions(
-            actions=[_mcp_spec("new_tool")], instructions=None
+            actions=[_mcp_spec("new_tool", server.id)], instructions=None
         ),
     ):
         admin_api.update_integration(
