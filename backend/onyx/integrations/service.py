@@ -63,6 +63,8 @@ from onyx.db.integration import (
 from onyx.db.integration_access import (
     UserIntegrationState,
     group_limited_integration_ids,
+    inaccessible_integration_ids,
+    integrations_outside_manager_scope,
     load_integration_group_settings,
     load_integration_user_grants,
     load_user_integration_states,
@@ -301,18 +303,35 @@ _OAUTH_CLIENT_METHODS = frozenset(
 )
 
 
-def manages_integration(user: User, integration: Integration) -> bool:
-    """An organization-wide action manager manages each integration. A scoped
-    manager manages the integrations that it added while their company
-    setting is Off, within the scope of ``access.availability_scope``."""
+def is_off(integration: Integration) -> bool:
+    """The company setting is Off: only the granted users and groups get it."""
+    return integration.installation_policy == PluginInstallationPolicy.NOT_AVAILABLE
+
+
+def managed_integration_ids(
+    user: User, integrations: Collection[Integration], db_session: Session
+) -> set[int]:
+    """The integrations that ``user`` manages. An organization-wide action
+    manager manages each one. A scoped manager manages the ones that it added
+    while they are Off and each of their grants and group settings is within
+    the groups that it manages."""
     authority = has_permission(user, Permission.MANAGE_ACTIONS)
     if authority is PermissionAuthority.GLOBAL:
-        return True
-    return (
-        authority is not PermissionAuthority.NONE
-        and integration.owner_user_id == user.id
-        and integration.installation_policy == PluginInstallationPolicy.NOT_AVAILABLE
-    )
+        return {integration.id for integration in integrations}
+    if authority is PermissionAuthority.NONE:
+        return set()
+    added = [
+        integration.id
+        for integration in integrations
+        if integration.owner_user_id == user.id and is_off(integration)
+    ]
+    return set(added) - integrations_outside_manager_scope(user, added, db_session)
+
+
+def manages_integration(
+    user: User, integration: Integration, db_session: Session
+) -> bool:
+    return integration.id in managed_integration_ids(user, [integration], db_session)
 
 
 def _integration_or_404(
@@ -333,7 +352,7 @@ def get_viewable_integration(
 ) -> Integration:
     integration = _integration_or_404(integration_id, db_session)
     if not (
-        manages_integration(user, integration)
+        manages_integration(user, integration, db_session)
         or user_can_use_integration(db_session, integration.id, user.id)
     ):
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "Integration not found.")
@@ -344,7 +363,7 @@ def get_manageable_integration(
     user: User, integration_id: int, db_session: Session, *, lock: bool = False
 ) -> Integration:
     integration = _integration_or_404(integration_id, db_session, lock=lock)
-    if manages_integration(user, integration):
+    if manages_integration(user, integration, db_session):
         return integration
     if user_can_use_integration(db_session, integration.id, user.id):
         raise OnyxError(
@@ -496,21 +515,20 @@ def mcp_app_views(
     the admin list gives the integration of each app, so that no app is set
     up twice."""
     states = _integration_states(user, db_session)
-    limited = set(group_limited_integration_ids(user.id, db_session))
     of_app: dict[str, Integration] = {}
     usable: dict[str, Integration] = {}
-    outside: set[str] = set()
     for integration in list_mcp_app_integrations(db_session):
         key = str(integration.mcp_app)
         of_app.setdefault(key, integration)
         if integration.id in states:
             usable.setdefault(key, integration)
-        elif integration.id in limited:
-            outside.add(key)
     statuses = integration_statuses(list(usable.values()), user, db_session)
     manages = has_permission(user, Permission.MANAGE_ACTIONS) is not (
         PermissionAuthority.NONE
     )
+    # The admin list names an integration only to a user who manages it or
+    # can use it; another one still blocks a second setup.
+    managed = managed_integration_ids(user, list(of_app.values()), db_session)
     views: list[McpAppView] = []
     for app in sorted(MCP_APPS.values(), key=lambda app: app.name):
         integration = usable.get(app.key)
@@ -518,13 +536,21 @@ def mcp_app_views(
             state, reason, _ = member_state(
                 states[integration.id], integration, statuses[integration.id]
             )
-        elif app.key in outside:
+        elif app.key in of_app:
+            # An admin gave the app to other people.
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NO_ACCESS
         else:
             state = MemberIntegrationState.NOT_AVAILABLE
             reason = IntegrationStateReason.NOT_SET_UP
-        shown = of_app.get(app.key) if for_admin else integration
+        of_this = of_app.get(app.key)
+        shown = (
+            of_this
+            if for_admin
+            and of_this is not None
+            and (integration is not None or of_this.id in managed)
+            else integration
+        )
         onyx = onyx_client(app) is not None
         views.append(
             McpAppView(
@@ -1987,13 +2013,14 @@ def member_state(
 
 
 def _access_views(
-    user: User,
     integrations: Collection[Integration],
     states: Mapping[int, UserIntegrationState],
     statuses: Mapping[int, IntegrationStatus],
+    managed: Collection[int],
 ) -> dict[int, IntegrationAccess]:
     """The access facts of each integration for the user. ``statuses`` are
-    the connection statuses for the user."""
+    the connection statuses for the user; ``managed`` the integrations that
+    the user manages."""
     views: dict[int, IntegrationAccess] = {}
     for integration in integrations:
         state = states.get(integration.id)
@@ -2013,7 +2040,7 @@ def _access_views(
             ),
             user_choice=state.choice if state is not None else None,
             user_enabled=state.turned_on if state is not None else False,
-            can_manage=manages_integration(user, integration),
+            can_manage=integration.id in managed,
         )
     return views
 
@@ -2209,11 +2236,12 @@ def _admin_views(
     integrations = [i for i in integrations if i.id in shapes]
     owner_emails = _owner_emails(integrations, db_session)
     statuses = _organization_statuses(integrations, db_session)
+    managed = managed_integration_ids(user, integrations, db_session)
     access = _access_views(
-        user,
         integrations,
         _integration_states(user, db_session),
         integration_statuses(integrations, user, db_session),
+        managed,
     )
     action_counts = count_actions(
         [integration.id for integration in integrations], db_session
@@ -2232,7 +2260,7 @@ def _admin_views(
             servers.get(integration.id, []),
         )
         shape, preset_id = shapes[integration.id]
-        can_manage = manages_integration(user, integration)
+        can_manage = integration.id in managed
         views.append(
             AdminIntegration(
                 id=integration.id,
@@ -2270,11 +2298,11 @@ def list_admin_integrations(user: User, db_session: Session) -> list[AdminIntegr
     gets the ones it manages and the ones it has access to."""
     integrations = list_integrations(db_session)
     if not has_global_permission(user, Permission.MANAGE_ACTIONS):
-        accessible = set(_integration_states(user, db_session))
+        shown = set(_integration_states(user, db_session)) | managed_integration_ids(
+            user, integrations, db_session
+        )
         integrations = [
-            integration
-            for integration in integrations
-            if integration.id in accessible or manages_integration(user, integration)
+            integration for integration in integrations if integration.id in shown
         ]
     return _admin_views(user, integrations, db_session, skip_unknown=True)
 
@@ -2756,7 +2784,12 @@ def _member_views(
     shapes = _shapes(integrations, external_apps, skip_unknown=skip_unknown)
     integrations = [i for i in integrations if i.id in shapes]
     statuses = integration_statuses(integrations, user, db_session)
-    access = _access_views(user, integrations, states, statuses)
+    access = _access_views(
+        integrations,
+        states,
+        statuses,
+        managed_integration_ids(user, integrations, db_session),
+    )
     mcp_servers = list_mcp_servers_by_integration(
         [
             integration.id
@@ -2803,10 +2836,12 @@ def _member_views(
 
 
 def list_member_integrations(
-    user: User, db_session: Session
+    user: User, db_session: Session, *, each_integration: bool = False
 ) -> list[MemberIntegration]:
     """Each integration the user has access to, and each one an admin made
-    available only to groups the user is not in (``no_access``)."""
+    available only to groups the user is not in (``no_access``). With
+    ``each_integration``, a ``no_access`` row for each other integration
+    too, for server-side matching only."""
     states = _integration_states(user, db_session)
     return _member_views(
         user,
@@ -2817,7 +2852,12 @@ def list_member_integrations(
     ) + _no_access_views(
         user,
         list_integrations_by_ids(
-            group_limited_integration_ids(user.id, db_session), db_session
+            (
+                inaccessible_integration_ids
+                if each_integration
+                else group_limited_integration_ids
+            )(user.id, db_session),
+            db_session,
         ),
         db_session,
     )
@@ -2833,10 +2873,10 @@ def _no_access_views(
     integrations = [i for i in integrations if i.id in shapes]
     status = IntegrationStatus(state=ConnectionState.NOT_CONNECTED, reason=None)
     access = _access_views(
-        user,
         integrations,
         {},
         {integration.id: status for integration in integrations},
+        managed_integration_ids(user, integrations, db_session),
     )
     return [
         MemberIntegration(

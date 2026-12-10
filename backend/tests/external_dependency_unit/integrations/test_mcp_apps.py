@@ -324,6 +324,37 @@ def test_catalog_marks_what_onyx_client_cannot_serve(
     }
 
 
+def test_cloud_without_an_onyx_client_shows_each_app_as_self_hosted(
+    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_apps, "_ONYX_CLIENTS", {})
+    self_hosted = mcp_app_views(admin, db_session, for_admin=True)
+    monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
+
+    cloud = mcp_app_views(admin, db_session, for_admin=True)
+    assert cloud == self_hosted
+    assert not any(app.onyx_client_available for app in cloud)
+    assert all(product.allowed for app in cloud for product in app.products)
+    integration = _create(
+        db_session,
+        admin,
+        None,
+        oauth_client=None,
+        policy=IntegrationAvailability.AVAILABLE,
+    )
+    config = admin_detail(admin, integration, db_session).config
+    assert isinstance(config, McpServerConfigView)
+    assert not config.uses_onyx_client
+    assert all(product.allowed for product in config.products)
+    assert IntegrationStateReason.NEEDS_OWN_CLIENT not in {
+        product.reason for product in config.products
+    }
+    (view,) = [
+        v for v in list_admin_integrations(admin, db_session) if v.id == integration.id
+    ]
+    assert view.setup_reason is IntegrationStateReason.MISSING_CLIENT
+
+
 def test_create_from_a_preset_adds_one_server_for_each_product(
     db_session: Session, admin: User
 ) -> None:
@@ -771,6 +802,12 @@ def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
         # An app that is off is still set up: no second setup.
         shown = _app_view(db_session, admin, key, for_admin=True)
         assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
+        # Given to no one yet: the member has no access, it is set up.
+        hidden = _app_view(db_session, member, key)
+        assert (hidden.access.state, hidden.access.reason) == (
+            MemberIntegrationState.NOT_AVAILABLE,
+            IntegrationStateReason.NO_ACCESS,
+        )
 
         set_availability__no_commit(
             admin,
@@ -880,7 +917,7 @@ def test_admin_states_and_the_required_flag(
         oauth_client=None,
         policy=IntegrationAvailability.REQUIRED,
     )
-    private = _create(db_session, admin, None, policy=IntegrationAvailability.OFF)
+    off_one = _create(db_session, admin, None, policy=IntegrationAvailability.OFF)
 
     def states() -> dict[
         int, tuple[IntegrationAvailability, IntegrationStateReason | None]
@@ -891,7 +928,7 @@ def test_admin_states_and_the_required_flag(
         }
 
     assert states()[required.id] == (IntegrationAvailability.REQUIRED, None)
-    assert states()[private.id] == (IntegrationAvailability.OFF, None)
+    assert states()[off_one.id] == (IntegrationAvailability.OFF, None)
     assert member_view(admin, required, db_session).access.required
 
     # A product that the catalog later takes off Onyx's own client.

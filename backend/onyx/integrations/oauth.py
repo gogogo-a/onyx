@@ -139,7 +139,7 @@ def _configuration_fingerprint(
 
 
 def _check_may_connect(
-    integration: Integration, user: User, token_may_manage: bool
+    integration: Integration, user: User, token_may_manage: bool, db_session: Session
 ) -> bool:
     """Returns whether the connection is the organization connection.
     ``token_may_manage`` is False when the token of the request does not
@@ -152,7 +152,9 @@ def _check_may_connect(
             f"{integration.name} does not use OAuth sign-in.",
         )
     if integration.auth_mode is IntegrationAuthMode.SHARED:
-        if not token_may_manage or not manages_integration(user, integration):
+        if not token_may_manage or not manages_integration(
+            user, integration, db_session
+        ):
             raise OnyxError(
                 OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
                 f"Only an admin can connect {integration.name} for the organization.",
@@ -272,7 +274,9 @@ def start_integration_oauth(
     *,
     token_may_manage: bool = True,
 ) -> str:
-    for_organization = _check_may_connect(integration, user, token_may_manage)
+    for_organization = _check_may_connect(
+        integration, user, token_may_manage, db_session
+    )
     oauth_client = _oauth_client_or_raise(integration, db_session)
     if not oauth_client_configured(integration, oauth_client):
         raise _not_set_up_error(integration)
@@ -510,7 +514,9 @@ def complete_integration_oauth(
     integration = get_integration_by_id(payload.integration_id, db_session)
     if integration is None:
         raise OnyxError(OnyxErrorCode.NOT_FOUND, "The integration no longer exists.")
-    for_organization = _check_may_connect(integration, user, token_may_manage)
+    for_organization = _check_may_connect(
+        integration, user, token_may_manage, db_session
+    )
     if for_organization != payload.for_organization:
         _raise_settings_changed()
     oauth_client = _check_settings_unchanged(integration, payload, db_session)

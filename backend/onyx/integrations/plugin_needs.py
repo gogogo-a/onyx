@@ -9,7 +9,6 @@ from onyx.db.enums import IntegrationKind
 from onyx.db.integration import (
     get_extra_server_urls,
     list_mcp_servers_by_integration,
-    organization_integration_ids,
 )
 from onyx.db.integration_access import (
     load_user_integration_states,
@@ -131,9 +130,10 @@ _APP_KEY_BY_SERVER: dict[str, str] = {
 
 
 def integrations_for_needs(user: User, db_session: Session) -> list[MemberIntegration]:
-    """The member integrations, with the server URL of each no-access MCP
-    integration for matching only. Never return these rows to the user."""
-    integrations = list_member_integrations(user, db_session)
+    """The member integrations, and a no-access row for each other
+    integration, with the server URL of each no-access MCP integration for
+    matching only. Never return these rows to the user."""
+    integrations = list_member_integrations(user, db_session, each_integration=True)
     servers = list_mcp_servers_by_integration(
         [
             integration.id
@@ -183,14 +183,8 @@ def requested_servers(user: User, db_session: Session) -> list[RequestedServer]:
     needs = get_versions_needs([plugin.version_id for plugin in plugins], db_session)
     if not needs:
         return []
-    # A request is met by an integration the organization offers, not by one
-    # that only the viewer (or its owner) can use.
-    offered = organization_integration_ids(db_session)
-    integrations = [
-        integration
-        for integration in integrations_for_needs(user, db_session)
-        if integration.id in offered
-    ]
+    # Any integration of the server meets a request, also one that is Off.
+    integrations = integrations_for_needs(user, db_session)
     servers: dict[str, RequestedServer] = {}
     for plugin in plugins:
         for view in need_views(needs.get(plugin.version_id, []), integrations):

@@ -22,6 +22,7 @@ from onyx.auth.invited_users import (
 from onyx.auth.permissions import (
     get_effective_permissions,
     has_global_permission,
+    has_permission,
     require_permission,
 )
 from onyx.auth.scoped_permissions import get_scoped_groups
@@ -62,8 +63,9 @@ from onyx.configs.constants import (
 from onyx.db.api_key import is_api_key_email_address
 from onyx.db.auth import get_live_users_count
 from onyx.db.engine.sql_engine import get_session, get_session_with_shared_schema
-from onyx.db.enums import AccountType, Permission
+from onyx.db.enums import AccountType, Permission, PermissionAuthority
 from onyx.db.file_record import get_filerecord_by_file_id_optional
+from onyx.db.integration_access import users_outside_managed_groups
 from onyx.db.memory import list_memory_files, list_memory_line_sources
 from onyx.db.models import User
 from onyx.db.models import UserPreferences as UserPreferencesModel
@@ -947,8 +949,20 @@ def list_all_users_basic_info(
     include_api_keys: bool = False,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
     db_session: Session = Depends(get_session),
+    manageable_for: Permission | None = None,
 ) -> list[MinimalUserSnapshot]:
-    if (
+    """``manageable_for``: only the users the caller can give a resource to
+    with that permission. A scoped manager gets itself and the members of the
+    groups it manages, and a user without the permission gets none."""
+    scoped = False
+    if manageable_for is not None and not (
+        Permission.FULL_ADMIN_PANEL_ACCESS in get_effective_permissions(user)
+        or has_global_permission(user, manageable_for)
+    ):
+        if has_permission(user, manageable_for) is not PermissionAuthority.SCOPED:
+            return []
+        scoped = True
+    elif (
         get_security_settings().user_directory_admin_only
         and Permission.READ_USERS not in get_effective_permissions(user)
     ):
@@ -958,11 +972,17 @@ def list_all_users_basic_info(
         )
 
     users = get_all_users(db_session)
+    outside = (
+        set(users_outside_managed_groups(user, [u.id for u in users], db_session))
+        if scoped
+        else set()
+    )
     return [
         MinimalUserSnapshot(id=u.id, email=u.email)
         for u in users
         if u.account_type != AccountType.BOT
         and (include_api_keys or not is_api_key_email_address(u.email))
+        and u.id not in outside
     ]
 
 

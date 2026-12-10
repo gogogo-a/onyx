@@ -40,14 +40,18 @@ from onyx.db.models import (
 )
 from onyx.db.plugin_access import (
     POLICY_OF_RANK,
+    at_least_available,
     enabled_under_setting,
+    group_rows_of_users,
     non_default_group_counts,
     policy_rank,
     rank_of,
     setting_rank_for_user,
-    with_share_floor,
 )
-from onyx.db.scoped_permissions import managed_group_member_ids_subquery
+from onyx.db.scoped_permissions import (
+    managed_group_member_ids_subquery,
+    scoped_group_ids_subquery,
+)
 from onyx.db.user_group import assert_not_shared_with_default_group
 from onyx.db.utils import is_fk_violation
 from onyx.error_handling.error_codes import OnyxErrorCode
@@ -81,26 +85,8 @@ def _user_integration_pairs(
     user_id: KeyedColumnElement[UUID] = User.__table__.c.id
     company_rank = rank_of(Integration.installation_policy)
     filtered_users = select(user_id).where(user_filter).correlate(None)
-    group_rows = (
-        select(
-            User__UserGroup.user_id.label("user_id"),
-            Integration__UserGroup.integration_id.label("resource_id"),
-            func.max(rank_of(Integration__UserGroup.installation_policy)).label(
-                "max_rank"
-            ),
-            func.count().label("setting_groups"),
-        )
-        .join(
-            User__UserGroup,
-            User__UserGroup.user_group_id == Integration__UserGroup.user_group_id,
-        )
-        .join(UserGroup, UserGroup.id == User__UserGroup.user_group_id)
-        .where(
-            User__UserGroup.user_id.in_(filtered_users),
-            UserGroup.is_default.is_(False),
-        )
-        .group_by(User__UserGroup.user_id, Integration__UserGroup.integration_id)
-        .subquery("group_rows")
+    group_rows = group_rows_of_users(
+        Integration__UserGroup, Integration__UserGroup.integration_id, filtered_users
     )
     user_groups = non_default_group_counts(filtered_users)
     not_available = policy_rank(PluginInstallationPolicy.NOT_AVAILABLE)
@@ -109,7 +95,7 @@ def _user_integration_pairs(
             user_id.label("user_id"),
             Integration.id.label("integration_id"),
             (company_rank > not_available).label("for_everyone"),
-            with_share_floor(
+            at_least_available(
                 setting_rank_for_user(company_rank, group_rows, user_groups),
                 Integration__User.user_id.is_not(None),
             ).label("rank"),
@@ -277,6 +263,17 @@ def load_integration_group_settings(
     ]
 
 
+def inaccessible_integration_ids(user_id: UUID, db_session: Session) -> list[int]:
+    """The integrations that the user has no access to."""
+    return list(
+        db_session.scalars(
+            select(Integration.id)
+            .where(Integration.id.notin_(accessible_integration_ids(user_id)))
+            .order_by(Integration.id)
+        )
+    )
+
+
 def group_limited_integration_ids(user_id: UUID, db_session: Session) -> list[int]:
     """The integrations an admin made available to some groups, which the
     user has no access to. Members see them as No access."""
@@ -413,9 +410,9 @@ def set_integration_user_grants__no_commit(
 def users_outside_managed_groups(
     manager: User, user_ids: Iterable[UUID], db_session: Session
 ) -> list[UUID]:
-    """The users of ``user_ids`` that are in no group that ``manager``
-    manages."""
-    users = sorted(set(user_ids))
+    """The users of ``user_ids``, other than ``manager``, that are in no
+    group that ``manager`` manages."""
+    users = sorted(set(user_ids) - {manager.id})
     if not users:
         return []
     inside = set(
@@ -426,3 +423,35 @@ def users_outside_managed_groups(
         )
     )
     return [user_id for user_id in users if user_id not in inside]
+
+
+def integrations_outside_manager_scope(
+    manager: User, integration_ids: Iterable[int], db_session: Session
+) -> set[int]:
+    """The integrations of ``integration_ids`` that are given to a user other
+    than ``manager`` who is in no group that ``manager`` manages, or that
+    have a setting for a group that ``manager`` does not manage."""
+    ids = sorted(set(integration_ids))
+    if not ids:
+        return set()
+    members = managed_group_member_ids_subquery(manager).where(
+        User__UserGroup.user_id.is_not(None)
+    )
+    return set(
+        db_session.scalars(
+            select(Integration__User.integration_id)
+            .where(
+                Integration__User.integration_id.in_(ids),
+                Integration__User.user_id != manager.id,
+                Integration__User.user_id.notin_(members),
+            )
+            .union(
+                select(Integration__UserGroup.integration_id).where(
+                    Integration__UserGroup.integration_id.in_(ids),
+                    Integration__UserGroup.user_group_id.notin_(
+                        scoped_group_ids_subquery(manager)
+                    ),
+                )
+            )
+        )
+    )

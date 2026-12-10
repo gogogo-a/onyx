@@ -37,7 +37,7 @@ def task_integration(admin_user: DATestUser) -> Generator[int, None, None]:
         give_access(
             db_session,
             [integration],
-            published=True,
+            for_everyone=True,
             turned_on_for=[UUID(admin_user.id)],
         )
         integration_id = integration.id

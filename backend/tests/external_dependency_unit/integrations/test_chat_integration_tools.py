@@ -222,7 +222,7 @@ def _access(
     integrations: list[Integration],
     policy: PluginInstallationPolicy = PluginInstallationPolicy.AVAILABLE,
 ) -> None:
-    give_access(db_session, integrations, published=True, installation_policy=policy)
+    give_access(db_session, integrations, for_everyone=True, installation_policy=policy)
 
 
 def _configuration(
@@ -874,7 +874,7 @@ def test_a_share_of_the_integration_gives_its_actions_on_an_agent(
     owner = make_test_user("chat_share_owner")
     no_access = make_test_user("chat_share_no_access")
     mcp = _mcp(db_session, integration_ids)
-    give_access(db_session, [mcp], published=False, owner_user_id=owner.id)
+    give_access(db_session, [mcp], for_everyone=False, owner_user_id=owner.id)
     db_session.add(Integration__User(integration_id=mcp.id, user_id=user.id))
     db_session.commit()
     configuration = _configuration({mcp.id: {}})
@@ -901,7 +901,7 @@ def test_an_anonymous_user_gets_only_organization_integrations(
 ) -> None:
     owner = make_test_user("anonymous_private_owner")
     mcp = _mcp(db_session, integration_ids)
-    give_access(db_session, [mcp], published=False, owner_user_id=owner.id)
+    give_access(db_session, [mcp], for_everyone=False, owner_user_id=owner.id)
 
     assert _build(db_session, get_anonymous_user(), _configuration({mcp.id: {}})) == {}
 

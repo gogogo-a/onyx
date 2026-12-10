@@ -327,24 +327,45 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
 ) -> None:
     suffix = uuid4().hex[:8]
     with engine.begin() as conn:
+        owner, shared = (_insert_user(conn, tag) for tag in ("off-owner", "off-share"))
         turned_off = _insert_integration(conn, f"turned-off-{suffix}", "AVAILABLE")
         conn.execute(
-            text("UPDATE integration SET enabled = false WHERE id = :id"),
-            {"id": turned_off},
-        )
-        group_id = conn.execute(
             text(
-                "INSERT INTO user_group (name, is_up_to_date, "
-                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+                "UPDATE integration SET enabled = false, owner_user_id = :owner "
+                "WHERE id = :id"
             ),
-            {"name": f"turned-off-group-{suffix}"},
-        ).scalar_one()
+            {"id": turned_off, "owner": owner},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration__user (integration_id, user_id) "
+                "VALUES (:id, :user_id)"
+            ),
+            {"id": turned_off, "user_id": shared},
+        )
+        group_id, share_group_id = (
+            conn.execute(
+                text(
+                    "INSERT INTO user_group (name, is_up_to_date, "
+                    "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+                ),
+                {"name": f"turned-off-{tag}-{suffix}"},
+            ).scalar_one()
+            for tag in ("setting", "share")
+        )
         conn.execute(
             text(
                 "INSERT INTO integration__user_group (integration_id, user_group_id, "
                 "installation_policy) VALUES (:id, :group_id, 'AVAILABLE')"
             ),
             {"id": turned_off, "group_id": group_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration__user_group (integration_id, user_group_id, "
+                "permission) VALUES (:id, :group_id, 'VIEWER')"
+            ),
+            {"id": turned_off, "group_id": share_group_id},
         )
 
     upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
@@ -357,6 +378,17 @@ def test_upgrade_makes_an_integration_that_an_admin_turned_off_off(
                     {"id": turned_off},
                 ).scalar_one()
                 == "NOT_AVAILABLE"
+            )
+            # Neither its share nor its owner gives it to anyone.
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT count(*) FROM integration__user "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": turned_off},
+                ).scalar_one()
+                == 0
             )
             assert (
                 conn.execute(
@@ -429,6 +461,28 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
             ),
             {"id": with_shares, "group_id": group_id},
         )
+        # The owner's only group gives Off for the Available integration.
+        off_group = conn.execute(
+            text(
+                "INSERT INTO user_group (name, is_up_to_date, "
+                "is_up_for_deletion) VALUES (:name, true, false) RETURNING id"
+            ),
+            {"name": f"off-group-{suffix}"},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO user__user_group (user_group_id, user_id, is_curator) "
+                "VALUES (:group_id, :user_id, false)"
+            ),
+            {"group_id": off_group, "user_id": owner},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO integration__user_group (integration_id, user_group_id, "
+                "installation_policy) VALUES (:id, :group_id, 'NOT_AVAILABLE')"
+            ),
+            {"id": available, "group_id": off_group},
+        )
 
     upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
 
@@ -445,10 +499,13 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
                     {"ids": ids},
                 )
             }
+            # Each owner keeps its integrations, also when its groups are Off.
             assert grants == {
                 (private, owner),
                 (with_shares, owner),
                 (with_shares, shared),
+                (available, owner),
+                (required, owner),
             }
             assert conn.execute(
                 text(
@@ -481,7 +538,12 @@ def test_upgrade_keeps_the_people_who_had_each_integration(engine: Engine) -> No
                 {"ids": ids},
             )
             conn.execute(
-                text("DELETE FROM user_group WHERE id = :id"), {"id": group_id}
+                text("DELETE FROM user__user_group WHERE user_group_id = :id"),
+                {"id": off_group},
+            )
+            conn.execute(
+                text("DELETE FROM user_group WHERE id IN (:a, :b)"),
+                {"a": group_id, "b": off_group},
             )
             conn.execute(
                 text('DELETE FROM "user" WHERE id IN :ids').bindparams(

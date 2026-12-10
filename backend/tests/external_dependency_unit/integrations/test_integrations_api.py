@@ -2058,7 +2058,7 @@ def test_an_agent_link_needs_access_to_the_integration(
         db_session, name=f"mcp-{uuid4().hex[:8]}", tools=("hello",)
     )
     created.add(mcp.id)
-    give_access(db_session, [mcp], published=False, owner_user_id=admin.id)
+    give_access(db_session, [mcp], for_everyone=False, owner_user_id=admin.id)
     hello = _old_mcp_tool(db_session, server.id, "hello")
     link = PersonaIntegrationLink(integration_id=mcp.id)
 

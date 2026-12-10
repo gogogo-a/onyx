@@ -51,6 +51,7 @@ from onyx.integrations.service import (
     delete_integration_for_user__no_commit,
     get_manageable_integration,
     get_viewable_integration,
+    is_off,
     masked_header_template,
     save_connection_fields__no_commit,
     update_integration__no_commit,
@@ -262,9 +263,7 @@ def _apply_access(
     it."""
     if is_public is None and group_ids is None and user_ids is None:
         return
-    was_public = (
-        integration.installation_policy != PluginInstallationPolicy.NOT_AVAILABLE
-    )
+    was_public = not is_off(integration)
     public = is_public if is_public is not None else was_public
     groups = {
         setting.group_id
@@ -319,9 +318,7 @@ def _private_access(
 
 def _admin_view(integration: Integration, db_session: Session) -> MCPServerAdminView:
     server = _server_row(integration, db_session)
-    is_public = (
-        integration.installation_policy != PluginInstallationPolicy.NOT_AVAILABLE
-    )
+    is_public = not is_off(integration)
     users, groups = ([], []) if is_public else _private_access(integration, db_session)
     auth_type, auth_performer = _legacy_auth(integration)
     template = masked_header_template(integration.header_template)

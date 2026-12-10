@@ -265,10 +265,10 @@ def test_no_access_is_off_and_keeps_the_choice(db_session: Session) -> None:
 def test_anonymous_user_gets_what_everyone_has(db_session: Session) -> None:
     anonymous = get_anonymous_user()
     owner = create_test_user(db_session, "access_anonymous_owner")
-    private = _integration(db_session, owner=owner)
+    off_one = _integration(db_session, owner=owner)
     for_all = _integration(db_session, policy=REQUIRED)
 
-    assert not _has_access(db_session, private, anonymous)
+    assert not _has_access(db_session, off_one, anonymous)
     state = _state(db_session, for_all, anonymous.id)
     assert state is not None and state.for_everyone and state.turned_on
 
@@ -276,11 +276,11 @@ def test_anonymous_user_gets_what_everyone_has(db_session: Session) -> None:
 def test_states_of_many_users_in_one_read(db_session: Session) -> None:
     owner = create_test_user(db_session, "access_many_owner")
     other = create_test_user(db_session, "access_many_other")
-    private = _integration(db_session, owner=owner)
+    off_one = _integration(db_session, owner=owner)
     for_all = _integration(db_session, policy=AVAILABLE)
 
     states = load_user_integration_states(
-        [owner.id, other.id], db_session, [private.id, for_all.id]
+        [owner.id, other.id], db_session, [off_one.id, for_all.id]
     )
 
     assert {(state.user_id, state.integration_id) for state in states} == {

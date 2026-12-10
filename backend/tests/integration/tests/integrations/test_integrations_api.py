@@ -374,8 +374,16 @@ TOOL_SNAPSHOT_KEYS = {
 def test_agent_hides_the_tools_of_an_integration_the_viewer_has_no_access_to(
     admin_user: DATestUser, basic_user: DATestUser, created: list[int]
 ) -> None:
-    detail = IntegrationManager.create(_openapi_body(state="off"), admin_user)
+    detail = IntegrationManager.create(
+        _openapi_body(state="off", auth_mode="individual"), admin_user
+    )
     created.append(detail.id)
+    given = client.put(
+        f"{API_SERVER_URL}/admin/integrations/{detail.id}/availability",
+        json={"state": "off", "user_ids": [admin_user.id]},
+        headers=admin_user.headers,
+    )
+    assert given.status_code == 200, given.text
     response = client.post(
         f"{API_SERVER_URL}/persona",
         json={

@@ -473,11 +473,11 @@ def test_need_states_match_integrations_by_url_and_give_no_access(
     twin_b, _ = make_mcp_integration(db_session, server_url="https://twin.test/mcp/")
     give_access(db_session, [twin_a, twin_b])
     private, _ = make_mcp_integration(db_session, server_url="https://private.test/mcp")
-    give_access(db_session, [private], published=False, owner_user_id=owner.id)
+    give_access(db_session, [private], for_everyone=False, owner_user_id=owner.id)
     gone, _ = make_mcp_integration(db_session, server_url="https://gone.test/mcp")
     give_access(db_session, [gone])
     integration_ids.extend([available.id, twin_a.id, twin_b.id, private.id, gone.id])
-    available_id, gone_id = available.id, gone.id
+    available_id, gone_id, private_id = available.id, gone.id, private.id
 
     saved = _save(
         author,
@@ -504,7 +504,8 @@ def test_need_states_match_integrations_by_url_and_give_no_access(
         ("gone", PluginNeedState.CONNECTED, gone_id),
         ("local", PluginNeedState.NOT_SUPPORTED, None),
         ("main", PluginNeedState.CONNECTED, available_id),
-        ("private", PluginNeedState.NOT_ADDED, None),
+        # Off and given to someone else: added, with no access for the author.
+        ("private", PluginNeedState.NOT_AVAILABLE, private_id),
     ]
     assert (saved.plugin.available_count, saved.plugin.needed_count) == (3, 4)
     assert not db_session.scalars(
@@ -892,7 +893,7 @@ def test_bulk_enable_skips_an_integration_the_user_lost_mid_request(
 
     def load_then_revoke(user: User, session: Session) -> list[MemberIntegration]:
         loaded = load(user, session)
-        give_access(session, [lost], published=False)
+        give_access(session, [lost], for_everyone=False)
         return loaded
 
     with (
@@ -1498,8 +1499,8 @@ def test_requested_servers_list_organization_plugins_missing_servers(
     created_user_ids: list[UUID],
 ) -> None:
     """A published plugin's server with no integration is requested; a
-    matched server and a server of a private plugin are not. The viewer's own
-    private integration of the server does not meet the request."""
+    matched server and a server of a private plugin are not. An integration
+    that is Off and given to someone else meets the request too."""
     author, _, _ = users
     admin = make_user(db_session, is_admin=True)
     db_session.commit()
@@ -1508,9 +1509,10 @@ def test_requested_servers_list_organization_plugins_missing_servers(
     give_access(db_session, [added])
     integration_ids.append(added.id)
     missing = "https://missing.plugin-upload.test/mcp"
-    own, _ = make_mcp_integration(db_session, server_url=missing)
-    give_access(db_session, [own], published=False, owner_user_id=admin.id)
-    integration_ids.append(own.id)
+    off_url = "https://off.plugin-upload.test/mcp"
+    off_one, _ = make_mcp_integration(db_session, server_url=off_url)
+    give_access(db_session, [off_one], for_everyone=False, owner_user_id=author.id)
+    integration_ids.append(off_one.id)
     published_id = _save(
         author,
         _plugin_zip(
@@ -1519,6 +1521,7 @@ def test_requested_servers_list_organization_plugins_missing_servers(
             servers={
                 "missing": _http(f"{missing}?client=claude-code-plugin"),
                 "added": _http(),
+                "off": _http(off_url),
             },
         ),
         db_session,

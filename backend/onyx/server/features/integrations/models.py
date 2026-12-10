@@ -81,7 +81,7 @@ class MemberIntegrationState(str, Enum):
 
 class IntegrationAvailability(str, Enum):
     """The admin's choice of who gets an integration, for the company or for
-    one group. Off: only the owner, the shares and the groups whose own
+    one group. Off: only the users and the groups whose own
     setting is not off keep it. Available: each member with access can
     connect it. Required: it is on for each member with access."""
 
@@ -449,7 +449,7 @@ class McpAppView(BaseModel):
     # Onyx's own client can sign in, so the admin can leave the client out.
     onyx_client_available: bool
     # On the member list, the integration of the app that the caller can
-    # use. On the admin list, the integration of the app of any owner.
+    # use. On the admin list, the integration of the app.
     integration_id: int | None
     # The caller may set up the app: the caller manages integrations, and no
     # integration of the app exists.

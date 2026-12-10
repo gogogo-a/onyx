@@ -1133,8 +1133,9 @@ the app from the same rule
     UI. `need_views` checks a saved URL again, so a version saved before a
     rule existed does not show it.
     `integrations/plugin_needs.py:need_views` matches it at read time against
-    the integrations of `integrations_for_needs`, so a private integration
-    the user cannot see is `not_added`. The match key
+    the integrations of `integrations_for_needs`, which has a no-access row
+    for each integration that the user cannot use, so such a need is
+    `not_available`, and only a server with no integration is `not_added`. The match key
     (`utils/url.py:mcp_server_match_key`) drops the fragment and the `client`
     query parameter and keeps the other parameters, sorted, and
     an integration matches on its MCP `server_url` or on any URL a manager

@@ -1,6 +1,7 @@
 """The access settings of an integration, called through the route functions
 against the database: the integrations an agent runs, the user's on/off
-switch, the install setting, the shares, publishing and the member states."""
+switch, who gets an integration (the install settings and the user grants)
+and the member states."""
 
 import json
 from collections.abc import Generator
@@ -15,6 +16,7 @@ from onyx.configs.constants import DEFAULT_PERSONA_ID
 from onyx.db.enums import (
     IntegrationAuthMethod,
     IntegrationAuthMode,
+    Permission,
     PluginInstallationPolicy,
 )
 from onyx.db.models import Integration, Persona, User, User__UserGroup, UserGroup
@@ -34,9 +36,12 @@ from onyx.server.features.integrations.models import (
     IntegrationEnableRequest,
     IntegrationGroupSettingChange,
     IntegrationStateReason,
+    IntegrationUpdate,
     MemberIntegrationState,
     OpenApiConfigInput,
+    ServerUrlRequest,
 )
+from onyx.server.manage.users import list_all_users_basic_info
 from tests.external_dependency_unit.conftest import MakeTestUser
 from tests.external_dependency_unit.craft.db_helpers import (
     add_user_to_group,
@@ -224,10 +229,10 @@ def test_agent_integrations_keep_the_settings_of_their_links(
     custom agent uses the linked integrations that the user has access to.
     Each one keeps the settings of its link."""
     available_id = _create(admin, db_session, created)
-    private_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
+    off_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
     _create(admin, db_session, created)
     blocked = ActionSettings(default=LinkValue.BLOCKED)
-    links = {available_id: blocked, private_id: ActionSettings(), -1: blocked}
+    links = {available_id: blocked, off_id: ActionSettings(), -1: blocked}
 
     def settings(persona_id: int) -> dict[int, ActionSettings]:
         held = agent_link_settings_by_integration(
@@ -243,9 +248,9 @@ def test_agent_integrations_keep_the_settings_of_their_links(
             if integration_id in created
         }
 
-    private = {} if for_everyone_only else {private_id: ActionSettings()}
-    assert settings(DEFAULT_PERSONA_ID) == private
-    assert settings(7) == {available_id: blocked, **private}
+    off_one = {} if for_everyone_only else {off_id: ActionSettings()}
+    assert settings(DEFAULT_PERSONA_ID) == off_one
+    assert settings(7) == {available_id: blocked, **off_one}
 
 
 def test_default_agent_runs_the_integrations_the_user_turned_on(
@@ -281,16 +286,16 @@ def test_agent_runs_the_linked_integrations_the_user_has_access_to(
     """An agent gives no access. A user who turned an integration off still
     gets it on a custom agent."""
     visible_id = _create(admin, db_session, created)
-    private_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
+    off_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
     _create(admin, db_session, created)
     agent = _persona(admin, db_session, personas, is_public=True)
     link_persona(db_session, agent.id, visible_id)
-    link_persona(db_session, agent.id, private_id)
+    link_persona(db_session, agent.id, off_id)
 
     assert _enabled_in_member_list(member, visible_id, db_session) is False
     assert api.get_agent_integration_ids(agent.id, member, db_session) == [visible_id]
     assert api.get_agent_integration_ids(agent.id, scoped, db_session) == sorted(
-        [visible_id, private_id]
+        [visible_id, off_id]
     )
 
 
@@ -346,11 +351,11 @@ def test_member_cannot_switch_an_integration_with_no_access(
     member: User,
     created: list[int],
 ) -> None:
-    private_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
+    off_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
     hidden_id = _create(admin, db_session, created)
     _set_policy(admin, hidden_id, PluginInstallationPolicy.NOT_AVAILABLE, db_session)
 
-    for integration_id in (private_id, hidden_id, -1):
+    for integration_id in (off_id, hidden_id, -1):
         with pytest.raises(OnyxError) as error:
             _set_enabled(member, integration_id, True, db_session)
         assert error.value.status_code == 404
@@ -370,7 +375,7 @@ def test_a_row_gives_each_member_state(
 
     no_sign_in = _create(admin, db_session, created)
     needs_key = _create(admin, db_session, created, sign_in=True)
-    private_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
+    off_id = _create(scoped, db_session, created, state=IntegrationAvailability.OFF)
 
     assert state(no_sign_in) is MemberIntegrationState.NOT_CONNECTED
     assert _set_enabled(member, no_sign_in, True, db_session).state is (
@@ -384,20 +389,20 @@ def test_a_row_gives_each_member_state(
     _set_policy(admin, no_sign_in, PluginInstallationPolicy.NOT_AVAILABLE, db_session)
     assert state(no_sign_in) is None
 
-    assert state(private_id) is None
+    assert state(off_id) is None
     admin_rows = {
         row.id: row for row in admin_api.list_integrations_admin(admin, db_session)
     }
-    private = admin_rows[private_id]
-    assert private.access.state is MemberIntegrationState.NOT_AVAILABLE
-    assert private.access.can_manage is True
-    assert private.state is IntegrationAvailability.OFF
-    assert private.created_by_email == scoped.email
+    off_one = admin_rows[off_id]
+    assert off_one.access.state is MemberIntegrationState.NOT_AVAILABLE
+    assert off_one.access.can_manage is True
+    assert off_one.state is IntegrationAvailability.OFF
+    assert off_one.created_by_email == scoped.email
     # A scoped manager's integration is given to the manager.
     owner_rows = {
         row.id: row for row in api.list_integrations_for_member(scoped, db_session)
     }
-    assert owner_rows[private_id].access.state is MemberIntegrationState.CONNECTED
+    assert owner_rows[off_id].access.state is MemberIntegrationState.CONNECTED
 
 
 def test_connect_and_disconnect_turn_an_integration_on_and_off(
@@ -595,6 +600,30 @@ def managed_group(
         db_session.commit()
 
 
+def test_the_user_picker_offers_the_users_the_caller_can_give_to(
+    db_session: Session,
+    admin: User,
+    scoped: User,
+    member: User,
+    other: User,
+    managed_group: UserGroup,  # noqa: ARG001
+) -> None:
+    wanted = {admin.id, scoped.id, member.id, other.id}
+
+    def offered(user: User) -> set[UUID]:
+        return {
+            snapshot.id
+            for snapshot in list_all_users_basic_info(
+                False, user, db_session, manageable_for=Permission.MANAGE_ACTIONS
+            )
+            if snapshot.id in wanted
+        }
+
+    assert offered(admin) == wanted
+    assert offered(scoped) == {scoped.id, member.id}
+    assert offered(member) == set()
+
+
 def test_a_scoped_manager_gives_its_integration_within_its_groups(
     db_session: Session,
     admin: User,
@@ -658,6 +687,61 @@ def test_a_scoped_manager_gives_its_integration_within_its_groups(
         ],
     )
     assert _enabled_in_member_list(member, integration_id, db_session) is False
+
+
+def test_a_scoped_manager_stops_managing_an_integration_given_outside_its_scope(
+    db_session: Session,
+    admin: User,
+    scoped: User,
+    group: UserGroup,
+    managed_group: UserGroup,  # noqa: ARG001
+    created: list[int],
+) -> None:
+    integration_id = _create(
+        scoped, db_session, created, state=IntegrationAvailability.OFF
+    )
+    assert admin_api.get_integration_admin(
+        integration_id, scoped, db_session
+    ).can_manage
+    _give(
+        admin,
+        integration_id,
+        [scoped.id],
+        db_session,
+        [
+            IntegrationGroupSettingChange(
+                group_id=group.id, state=IntegrationAvailability.AVAILABLE
+            )
+        ],
+    )
+
+    assert not admin_api.get_integration_admin(
+        integration_id, scoped, db_session
+    ).can_manage
+    for write in (
+        lambda: admin_api.update_integration(
+            integration_id, IntegrationUpdate(name="Renamed"), scoped, db_session
+        ),
+        lambda: admin_api.delete_integration(integration_id, scoped, db_session),
+        lambda: admin_api.refresh_integration_actions(
+            integration_id, scoped, db_session
+        ),
+        lambda: admin_api.link_integration_server_url(
+            integration_id,
+            ServerUrlRequest(url="https://more.example.com"),
+            scoped,
+            db_session,
+        ),
+        lambda: admin_api.save_organization_connection(
+            integration_id,
+            ConnectionFieldsRequest(fields={"api_key": "k"}),
+            scoped,
+            db_session,
+        ),
+        lambda: _give(scoped, integration_id, [scoped.id], db_session),
+    ):
+        assert _status(write) == 403
+        db_session.rollback()
 
 
 def test_a_scoped_manager_cannot_change_an_integration_of_another(

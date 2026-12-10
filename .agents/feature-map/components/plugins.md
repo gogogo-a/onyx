@@ -16,8 +16,7 @@ Group or user restriction needs EE.
   Integrations (`/admin/integrations`, the same `CustomizeLayout` header as
   Customize, with kind pills All, MCP servers, Apps) lists the MCP servers and apps from
   `GET /admin/integrations`, with Name (under it the "No access" reason for a
-  manager with no access of its own, else the description, else the owner of a
-  private one) with the type chip (`sections/integrations/integrationLabels.ts:useKindBadge`) and a
+  manager with no access of its own, else the description) with the type chip (`sections/integrations/integrationLabels.ts:useKindBadge`) and a
   status badge only when not ready, then Install Setting and the row menu
   (`sections/integrations/IntegrationAdminMenu.tsx`, also the detail page
   header menu: View details in a table row, Uninstall; the name and description have no edit control)
@@ -32,7 +31,7 @@ Group or user restriction needs EE.
   published versions of Organization library and company marketplace plugins,
   one row per `mcp_server_match_key`, or one row per catalog app (`mcp_app`)
   for the servers of an app, filtered by the page search, with an
-  Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only) (Install Setting is shown as Not
+  Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only; a server that any integration serves, also one that is Off, is not requested) (Install Setting is shown as Not
   available and locked while its `setup_reason` is set; `PUT .../availability`
   refuses all but off then); a type filter and
   search. The "Add"
@@ -70,8 +69,8 @@ Group or user restriction needs EE.
   one write; Overview shows them as facts. The member list shows an integration with a group setting as No
   access to a user outside those groups, below the usable ones; a private
   integration stays hidden. The detail page
-  `/admin/integrations/[id]` has Overview (name, description, owner, install
-  setting, switch),
+  `/admin/integrations/[id]` has Overview (name, description, creator, who
+  gets it),
   Configuration (sign-in settings, the preset account settings and the
   organization connection) and Actions ("Default for new actions", then
   Read-only and Write actions, each Allow, Auto, Ask or Blocked). The tabs stay

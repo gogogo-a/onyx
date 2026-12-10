@@ -29,21 +29,18 @@ downgrade keeps them Available. The insert writes at most one row for each such
 user and each integration with a Default setting: about 200,000 rows for
 10,000 users and 20 such integrations, and none where no setting is Default.
 
-An admin turned an integration off with integration.enabled. Off is now the
-Not available company setting, so the upgrade gives each integration that is
-turned off that setting, removes the group settings that give more, and drops
-the column. As with any Not available integration, its owner and its shares
-(of users, and of groups with a permission) keep it. The downgrade adds the
-column back, on for each integration.
+An admin turned an integration off with integration.enabled. It stays off
+for everyone: the upgrade deletes its user shares and its group rows, gives
+it the Off (Not available) company setting, and drops the column. The
+downgrade adds the column back, on for each integration.
 
 Integrations have no shares that members make: an action manager gives an
-integration to the company, to groups or to users. A private integration
-(Not available) gives its owner an explicit grant, and its user shares stay
-as grants, so nobody loses access; the creator gets no access from being the
-creator. A group share becomes an Available group setting, and the share
-column of the group rows goes. The owner grants add one row for each private
-integration with an owner, about one row for each MCP server or custom API
-that a member added.
+integration to the company, to groups or to users, and the creator gets no
+access from being the creator. So that nobody loses access, each integration
+that is not turned off gives its owner an explicit grant (one row for each
+such integration with an owner), the user shares stay as grants, and a group
+share becomes an Available group setting; the share column of the group rows
+goes.
 
 The choices and the settings change first, before the DDL takes its exclusive
 locks, so the insert holds only row locks while it runs. They stay in the
@@ -144,27 +141,26 @@ ON CONFLICT (user_id, integration_id) DO NOTHING
 
 def upgrade() -> None:
     def move_link() -> None:
+        # An integration that an admin turned off stays off for everyone.
         op.execute(
-            "INSERT INTO integration__user (integration_id, user_id) "
-            "SELECT id, owner_user_id FROM integration "
-            "WHERE installation_policy = 'NOT_AVAILABLE' AND enabled "
-            "AND owner_user_id IS NOT NULL ON CONFLICT DO NOTHING"
+            "DELETE FROM integration__user WHERE integration_id IN "
+            "(SELECT id FROM integration WHERE NOT enabled)"
+        )
+        op.execute(
+            "DELETE FROM integration__user_group WHERE integration_id IN "
+            "(SELECT id FROM integration WHERE NOT enabled)"
         )
         op.execute(
             "UPDATE integration SET installation_policy = 'NOT_AVAILABLE' "
             "WHERE NOT enabled"
         )
         op.execute(
-            "UPDATE integration__user_group SET installation_policy = NULL "
-            "FROM integration WHERE integration.id = "
-            "integration__user_group.integration_id AND NOT integration.enabled "
-            "AND integration__user_group.installation_policy <> 'NOT_AVAILABLE'"
+            "INSERT INTO integration__user (integration_id, user_id) "
+            "SELECT id, owner_user_id FROM integration "
+            "WHERE enabled AND owner_user_id IS NOT NULL ON CONFLICT DO NOTHING"
         )
-        op.execute(
-            "DELETE FROM integration__user_group WHERE permission IS NULL "
-            "AND installation_policy IS NULL AND integration_id IN "
-            "(SELECT id FROM integration WHERE NOT enabled)"
-        )
+        # Before the group shares become settings, which the rule of
+        # _SAVE_DEFAULT_CHOICES would count.
         op.execute(_SAVE_DEFAULT_CHOICES)
         op.execute(
             "UPDATE integration SET installation_policy = 'AVAILABLE' "
@@ -173,6 +169,13 @@ def upgrade() -> None:
         op.execute(
             "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
             "WHERE installation_policy = 'DEFAULT'"
+        )
+        op.execute(
+            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
+            "WHERE permission IS NOT NULL AND installation_policy IS NULL"
+        )
+        op.execute(
+            "DELETE FROM integration__user_group WHERE installation_policy IS NULL"
         )
         op.add_column("mcp_server", sa.Column("integration_id", sa.Integer()))
         op.add_column(
@@ -231,13 +234,6 @@ def upgrade() -> None:
         op.drop_constraint(_KIND_ROW_CHECK, "integration", type_="check")
         op.drop_column("integration", "mcp_server_id")
         op.drop_column("integration", "enabled")
-        op.execute(
-            "UPDATE integration__user_group SET installation_policy = 'AVAILABLE' "
-            "WHERE permission IS NOT NULL AND installation_policy IS NULL"
-        )
-        op.execute(
-            "DELETE FROM integration__user_group WHERE installation_policy IS NULL"
-        )
         op.drop_column("integration__user_group", "permission")
         op.alter_column(
             "integration__user_group", "installation_policy", nullable=False

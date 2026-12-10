@@ -175,11 +175,12 @@ and a sign-in does not start.
 `GET /integrations/mcp-apps` and `GET /admin/integrations/mcp-apps` list the
 catalog (`service.mcp_app_views`). Each app carries the caller's `access`
 (the state and reason of the caller's integration of the app; not_available
-and no_access outside the groups that an admin gave an integration of it to
-(`group_limited_integration_ids`); else not_available and not_set_up) and
+and no_access when an integration of the app exists that the caller cannot
+use; else not_available and not_set_up) and
 `can_set_up` (the caller manages actions and no integration of the app
-exists, also one that is off). The admin list gives the integration of each
-app. Only an action manager adds an app (`POST /admin/integrations`); members
+exists, also one that is off). The admin list, which a scoped manager reads
+too, names the integration of an app only to a caller that manages it or
+can use it (`managed_integration_ids`). Only an action manager adds an app (`POST /admin/integrations`); members
 add no integration. The member view of an app has no
 `server_url`: its products are its servers. An app signs in in DISCOVERY mode:
 with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
@@ -394,8 +395,8 @@ it.
   to the integration (`db/integration_access.py`).
 - Each integration row of the API carries `access`
   (`server/features/integrations/models.py:IntegrationAccess`): the install
-  setting for the user, the user's choice, the owner, `can_manage`,
-  `shared_with_everyone`, `required`, `state`, `reason` and `message`.
+  setting for the user, the user's choice, `user_enabled`, `can_manage`,
+  `required`, `state`, `reason` and `message`.
   `state` is `not_available` (only an admin can fix it), `not_connected` (the
   user can connect it) or `connected` (`integrations/service.py:member_state`).
   `reason` is an `IntegrationStateReason` code and `message` the service's own
@@ -557,7 +558,14 @@ because they are the user's only way to make an agent's Allow stricter again.
   not done. An organization-wide action manager changes each part; a scoped
   manager (`integrations/access.py:availability_scope`, sent as
   `access_scope` on the admin detail) keeps the company setting and changes
-  only the groups that it manages and the grants of their members. And
+  only the groups that it manages and the grants of their members. It
+  manages (`integrations/service.py:managed_integration_ids`) only an
+  integration that it added, that is Off, and whose every grant and group
+  setting is within that scope; else each write gives 403. The user picker
+  reads `GET /users?manageable_for=manage:actions`
+  (`server/manage/users.py:list_all_users_basic_info`): every user for an
+  organization-wide manager, the manager and the members of its groups for a
+  scoped one, none for others. And
   `GET /integrations/agents/{id}` gives the integration ids that a chat of
   the agent uses for the user.
 - Create (`create_integration__no_commit`) writes, in one transaction, the
@@ -1455,6 +1463,9 @@ Chat: see [[plugins#openapi-enabled-default-chat-only]].
 
 ## Known issues
 
+- The web still reads `IntegrationAccess.shared_with_everyone` for the
+  shared-agent warning and the member share and publish menus, which the
+  API no longer sends, until the setup page layer changes it.
 - The Slack and Discord bots have no approval buttons, so they get no Ask
   action. An admin sets an action to Allow, or the agent sets it to Allow, to
   let a bot run it.

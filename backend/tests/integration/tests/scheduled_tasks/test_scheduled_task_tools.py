@@ -1403,7 +1403,7 @@ def test_a_create_gets_only_the_integrations_of_its_card(
             give_access(
                 db_session,
                 [later],
-                published=True,
+                for_everyone=True,
                 turned_on_for=[UUID(admin_user.id)],
             )
             later_id = later.id

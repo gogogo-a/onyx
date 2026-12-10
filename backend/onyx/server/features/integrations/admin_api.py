@@ -90,7 +90,7 @@ def list_requested_integrations(
 
 @router.get("/mcp-apps")
 def list_mcp_apps_admin(
-    user: User = Depends(require_permission(Permission.MANAGE_ACTIONS)),
+    user: User = Depends(_manager),
     db_session: Session = Depends(get_session),
 ) -> list[McpAppView]:
     """The catalog of MCP apps. A manager sets up one with ``can_set_up``

@@ -294,12 +294,12 @@ def give_access(
     db_session: Session,
     integrations: Sequence[Integration],
     *,
-    published: bool = True,
+    for_everyone: bool = True,
     installation_policy: PluginInstallationPolicy | None = None,
     owner_user_id: UUID | None = None,
     turned_on_for: Sequence[UUID] = (),
 ) -> None:
-    """``published``: each user has access, with ``installation_policy``
+    """``for_everyone``: each user has access, with ``installation_policy``
     (Available when None). Else the integrations are Off and given only to
     ``owner_user_id``. Each user of ``turned_on_for`` connected them."""
     for integration in integrations:
@@ -308,7 +308,7 @@ def give_access(
             integration,
             installation_policy=(
                 installation_policy or PluginInstallationPolicy.AVAILABLE
-                if published
+                if for_everyone
                 else PluginInstallationPolicy.NOT_AVAILABLE
             ),
             owner_user_id=owner_user_id,

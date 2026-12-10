@@ -93,7 +93,7 @@ def _host() -> str:
 
 def _run(db_session: Session, integrations: list[Integration], user: User) -> None:
     """The user connected the integrations."""
-    give_access(db_session, integrations, published=True, turned_on_for=[user.id])
+    give_access(db_session, integrations, for_everyone=True, turned_on_for=[user.id])
 
 
 def _mcp(
@@ -759,7 +759,10 @@ def test_a_command_gets_only_the_sandbox_owners_credential(
     other = make_test_user("integration_proxy_other")
     no_key = make_test_user("integration_proxy_no_key")
     give_access(
-        db_session, [app], published=True, turned_on_for=[user.id, other.id, no_key.id]
+        db_session,
+        [app],
+        for_everyone=True,
+        turned_on_for=[user.id, other.id, no_key.id],
     )
     for owner, key in ((user, "my-key"), (other, "other-key")):
         add_connection(

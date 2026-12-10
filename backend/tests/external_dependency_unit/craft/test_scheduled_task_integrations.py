@@ -125,7 +125,7 @@ def _mcp(
     give_access(
         db_session,
         [integration],
-        published=published,
+        for_everyone=published,
         turned_on_for=[owner.id] if published else [],
     )
     return integration
@@ -282,7 +282,7 @@ def test_task_integration_problems_name_each_case(
         header_template={"X-Api-Key": "{api_key}"},
     )
     created.append(url_app.id)
-    give_access(db_session, [url_app], published=True)
+    give_access(db_session, [url_app])
     catalog = {view.id for view in list_task_integration_views(db_session, owner, None)}
     assert ok.id in catalog and signed_out.id not in catalog
     task_id = _create(
@@ -563,7 +563,7 @@ def test_an_unavailable_integration_gets_a_connect_tool_only_with_an_action_left
         tools=(),
     )
     created.append(integration.id)
-    give_access(db_session, [integration], published=True)
+    give_access(db_session, [integration])
     task_id = _create(
         db_session,
         owner,

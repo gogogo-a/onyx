@@ -59,7 +59,7 @@ from onyx.integrations.service import (
     delete_integration_for_user__no_commit,
     get_manageable_integration,
     keep_masked_values,
-    manages_integration,
+    managed_integration_ids,
     update_integration__no_commit,
     validate_openapi_definition,
 )
@@ -450,10 +450,13 @@ def _openapi_snapshots(
     api_apps = list_api_apps_by_integration(
         [integration.id for _, integration, _ in tools], db_session
     )
+    managed = managed_integration_ids(
+        user, [integration for _, integration, _ in tools], db_session
+    )
     snapshots: list[ToolSnapshot] = []
     for tool, integration, organization in tools:
         state = states.get(integration.id)
-        can_manage = manages_integration(user, integration)
+        can_manage = integration.id in managed
         if state is None and not (include_managed and can_manage):
             continue
         if tool.mcp_server_id is not None:
