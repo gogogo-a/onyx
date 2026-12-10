@@ -2943,10 +2943,14 @@ def member_actions(
 
 
 def member_detail(
-    user: User, integration: Integration, db_session: Session
+    user: User,
+    integration: Integration,
+    view: MemberIntegration,
+    db_session: Session,
 ) -> MemberIntegrationDetail:
+    """The page of an integration: its member `view` and its actions."""
     return MemberIntegrationDetail(
-        **member_view(user, integration, db_session).model_dump(),
+        **view.model_dump(),
         actions=member_actions(user, integration, db_session),
     )
 
