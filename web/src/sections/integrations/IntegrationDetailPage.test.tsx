@@ -18,7 +18,7 @@ import {
 import type {
   GraphQLConfig,
   IntegrationConfigView,
-  McpApp,
+  CatalogEntry,
   OpenApiConfigView,
 } from "@/lib/integrations/types";
 
@@ -2196,7 +2196,7 @@ test("an MCP server shows Scopes only for a manual OAuth client", async () => {
   ).toBeInTheDocument();
 });
 
-const GOOGLE_APP: McpApp = {
+const GOOGLE_ENTRY: CatalogEntry = {
   key: "google_workspace",
   name: "Google Workspace",
   description: "Gmail, Docs and more",
@@ -2207,9 +2207,7 @@ const GOOGLE_APP: McpApp = {
   setup_steps: [{ text: "Create an OAuth client.", url: null }],
   apis_to_enable: [],
   enable_command: null,
-  access: { state: "connected", reason: null },
   can_set_up: false,
-  integration_id: 1,
   products: [],
 };
 
@@ -2221,7 +2219,7 @@ function googleDetail(clientId: string | null) {
       server_url: "https://gmailmcp.googleapis.com/mcp/v1",
       transport: "STREAMABLE_HTTP",
       sends_chat_file_ids: false,
-      mcp_app: "google_workspace",
+      catalog_key: "google_workspace",
       products: [
         {
           key: "gmail",
@@ -2255,24 +2253,24 @@ function googleDetail(clientId: string | null) {
   });
 }
 
-test("an app on Onyx's own client switches to the organization's own client", async () => {
+test("a catalog integration on Onyx's own client switches to the organization's own client", async () => {
   const fetchMock = mockFetch({
     [URL_DETAIL]: googleDetail(null),
     [`PATCH ${URL_DETAIL}`]: googleDetail("own-id"),
     [URL_ACTIONS]: NO_ACTIONS,
     "/api/admin/integrations": [],
-    "/api/admin/integrations/mcp-apps": [GOOGLE_APP],
+    "/api/integrations/catalog": [GOOGLE_ENTRY],
   });
   const u = user();
   open("configuration");
   const view = await inPanel();
-  const appCopy = copy.mcpApps;
+  const catalogCopy = copy.catalog;
 
   const ownClient = await view.findByRole("switch", {
-    name: appCopy.ownClient.title,
+    name: catalogCopy.ownClient.title,
   });
   expect(ownClient).not.toBeChecked();
-  expect(view.queryByLabelText(appCopy.client.id)).not.toBeInTheDocument();
+  expect(view.queryByLabelText(catalogCopy.client.id)).not.toBeInTheDocument();
   expect(view.getByRole("checkbox", { name: "Chat" })).toHaveAttribute(
     "aria-disabled",
     "true"
@@ -2294,11 +2292,13 @@ test("an app on Onyx's own client switches to the organization's own client", as
     name: detailCopy.configuration.save,
   });
   await u.click(save);
-  expect(await view.findByText(appCopy.client.required)).toBeInTheDocument();
+  expect(
+    await view.findByText(catalogCopy.client.required)
+  ).toBeInTheDocument();
   expect(patchBodies(fetchMock)).toHaveLength(0);
 
-  await u.type(view.getByLabelText(appCopy.client.id), "own-id");
-  await u.type(view.getByLabelText(appCopy.client.secret), "own-secret");
+  await u.type(view.getByLabelText(catalogCopy.client.id), "own-id");
+  await u.type(view.getByLabelText(catalogCopy.client.secret), "own-secret");
   await u.click(view.getByRole("checkbox", { name: "Chat" }));
   await u.click(save);
 
@@ -2312,15 +2312,16 @@ test("an app on Onyx's own client switches to the organization's own client", as
     },
     config: {
       shape: "mcp_server",
-      mcp_app: "google_workspace",
+      catalog_key: "google_workspace",
       products: [{ key: "chat", enabled: true }],
     },
   });
 });
 
-test("an app that goes back to Onyx's own client turns off the products that the client cannot use", async () => {
+test("a catalog integration that goes back to Onyx's own client turns off the products that the client cannot use", async () => {
   const detail = googleDetail("own-id");
-  if (detail.config.shape !== "mcp_server") throw new Error("not an MCP app");
+  if (detail.config.shape !== "mcp_server")
+    throw new Error("not an MCP server");
   const fetchMock = mockFetch({
     [URL_DETAIL]: {
       ...detail,
@@ -2335,9 +2336,9 @@ test("an app that goes back to Onyx's own client turns off the products that the
     [`PATCH ${URL_DETAIL}`]: googleDetail(null),
     [URL_ACTIONS]: NO_ACTIONS,
     "/api/admin/integrations": [],
-    "/api/admin/integrations/mcp-apps": [
+    "/api/integrations/catalog": [
       {
-        ...GOOGLE_APP,
+        ...GOOGLE_ENTRY,
         products: [
           {
             key: "gmail",
@@ -2363,7 +2364,7 @@ test("an app that goes back to Onyx's own client turns off the products that the
   open("configuration");
   const view = await inPanel();
   const ownClient = await view.findByRole("switch", {
-    name: copy.mcpApps.ownClient.title,
+    name: copy.catalog.ownClient.title,
   });
   expect(ownClient).toBeChecked();
   const chat = view.getByRole("checkbox", { name: "Chat" });
@@ -2380,34 +2381,34 @@ test("an app that goes back to Onyx's own client turns off the products that the
   expect(patchBodies(fetchMock)[0]).toMatchObject({
     config: {
       shape: "mcp_server",
-      mcp_app: "google_workspace",
+      catalog_key: "google_workspace",
       products: [{ key: "chat", enabled: false }],
     },
   });
 });
 
-test("an app on its own client replaces the secret and keeps the client ID", async () => {
+test("a catalog integration on its own client replaces the secret and keeps the client ID", async () => {
   const fetchMock = mockFetch({
     [URL_DETAIL]: googleDetail("client-1"),
     [`PATCH ${URL_DETAIL}`]: googleDetail("client-1"),
     [URL_ACTIONS]: NO_ACTIONS,
     "/api/admin/integrations": [],
-    "/api/admin/integrations/mcp-apps": [
-      { ...GOOGLE_APP, onyx_client_available: false },
+    "/api/integrations/catalog": [
+      { ...GOOGLE_ENTRY, onyx_client_available: false },
     ],
   });
   const u = user();
   open("configuration");
   const view = await inPanel();
-  const appCopy = copy.mcpApps;
+  const catalogCopy = copy.catalog;
 
-  const clientId = await view.findByLabelText(appCopy.client.id);
+  const clientId = await view.findByLabelText(catalogCopy.client.id);
   expect(clientId).toHaveValue("client-1");
   expect(
-    view.queryByRole("switch", { name: appCopy.ownClient.title })
+    view.queryByRole("switch", { name: catalogCopy.ownClient.title })
   ).not.toBeInTheDocument();
-  expect(view.getByText(appCopy.steps.redirectUri)).toBeInTheDocument();
-  await u.type(view.getByLabelText(appCopy.client.secret), "secret-2");
+  expect(view.getByText(catalogCopy.steps.redirectUri)).toBeInTheDocument();
+  await u.type(view.getByLabelText(catalogCopy.client.secret), "secret-2");
   await u.click(
     view.getByRole("button", { name: detailCopy.configuration.save })
   );
