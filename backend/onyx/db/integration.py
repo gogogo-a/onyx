@@ -7,8 +7,9 @@ from sqlalchemy import (
     Select,
     and_,
     delete,
+    false,
     func,
-    not_,
+    or_,
     select,
     true,
     update,
@@ -481,7 +482,8 @@ def replace_integration_actions__no_commit(
     stay, no policy goes, also not one that a failed sync kept without its
     action, and existing actions keep their read-only mark and default
     policy unless the spec is more cautious. The actions of the MCP servers
-    in ``keep_mcp_server_ids``, which did not answer, stay."""
+    in ``keep_mcp_server_ids``, which did not answer, stay with their
+    policies, as do the policies of servers that are off."""
     db_session.execute(
         select(Integration.id).where(Integration.id == integration_id).with_for_update()
     )
@@ -536,29 +538,29 @@ def replace_integration_actions__no_commit(
         # A policy of a removed action must not come back with the action.
         removed: ColumnElement[bool] = IntegrationActionPolicy.action.in_(stale.keys())
         if source is IntegrationActionSource.MCP:
-            # Also the policies that a failed MCP sync kept without their
-            # actions. Other sources keep policies without actions on purpose,
-            # such as the other-request action of a REST app. A product that
-            # is off lists no tools, and its policies apply again when it
-            # comes back on.
-            products_off = db_session.scalars(
-                select(MCPServer.product_key).where(
-                    MCPServer.integration_id == integration_id,
-                    MCPServer.enabled.is_(False),
-                    MCPServer.product_key.is_not(None),
+            # Every policy of a tool that the listing of its own server left
+            # out, also one that a failed sync kept without its action. Other
+            # sources keep policies without actions on purpose, such as the
+            # other-request action of a REST app. A server that is off or did
+            # not answer listed nothing, so its policies stay.
+            answered = [
+                IntegrationActionPolicy.action.startswith(
+                    f"{product}{MCP_PRODUCT_SEPARATOR}", autoescape=True
                 )
-            ).all()
+                if product is not None
+                else true()
+                for product in db_session.scalars(
+                    select(MCPServer.product_key).where(
+                        MCPServer.integration_id == integration_id,
+                        MCPServer.enabled.is_(True),
+                        MCPServer.id.not_in(keep_mcp_server_ids),
+                    )
+                )
+            ]
             removed = and_(
                 IntegrationActionPolicy.action != "",
                 IntegrationActionPolicy.action.not_in(kept_keys),
-                *(
-                    not_(
-                        IntegrationActionPolicy.action.startswith(
-                            f"{product}{MCP_PRODUCT_SEPARATOR}", autoescape=True
-                        )
-                    )
-                    for product in products_off
-                ),
+                or_(false(), *answered),
             )
         db_session.execute(
             delete(IntegrationActionPolicy)

@@ -671,7 +671,8 @@ because they are the user's only way to make an agent's Allow stricter again.
   with the acting user's credential, the update saves no actions until a
   refresh, so the old server's actions do not stay. Their admin policies stay
   and apply again when a refresh finds the actions. A refresh that the server
-  answers without an action deletes the policy of that action. A sign-in to a
+  answers without an action deletes the policy of that action. The policies of
+  a server that is off or does not answer stay. A sign-in to a
   server that has no actions also loads them
   (`backend/onyx/integrations/service.py:load_unloaded_mcp_actions`): the OAuth
   callback, a member's key and the organization key. It keeps the policies and

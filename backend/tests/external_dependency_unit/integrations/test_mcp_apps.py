@@ -1098,6 +1098,42 @@ def test_a_refresh_keeps_the_policies_of_a_product_that_is_off(
     ) == {"drive__whoami"}
 
 
+def test_a_refresh_keeps_the_policies_of_a_product_that_does_not_answer(
+    db_session: Session, admin: User, vendor: str
+) -> None:
+    integration = _create(db_session, admin, _products(vendor))
+    _sign_in(db_session, vendor, integration, admin)
+    set_policy_rows__no_commit(
+        integration_id=integration.id,
+        user_id=None,
+        values={
+            "drive__whoami": IntegrationActionPolicyValue.BLOCKED,
+            "gmail__gone": IntegrationActionPolicyValue.BLOCKED,
+        },
+        db_session=db_session,
+    )
+    db_session.commit()
+    # Drive loses its actions and lists no tools at its new URL.
+    _set_products(
+        db_session,
+        admin,
+        integration,
+        McpAppProductInput(key="drive", url=f"{vendor}/no-such-server/mcp"),
+    )
+
+    refresh_actions__no_commit(admin, integration, db_session)
+    db_session.commit()
+
+    assert set(
+        db_session.scalars(
+            select(IntegrationActionPolicy.action).where(
+                IntegrationActionPolicy.integration_id == integration.id,
+                IntegrationActionPolicy.action.in_(["drive__whoami", "gmail__gone"]),
+            )
+        )
+    ) == {"drive__whoami"}
+
+
 def test_an_app_is_set_up_once(
     db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
