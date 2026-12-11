@@ -5,7 +5,9 @@ and the member states."""
 
 import json
 from collections.abc import Generator
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -646,7 +648,11 @@ def test_the_user_picker_offers_the_users_the_caller_can_give_to(
         return {
             snapshot.id
             for snapshot in users_api.list_all_users_basic_info(
-                False, user, db_session, manageable_for=Permission.MANAGE_ACTIONS
+                request=MagicMock(state=SimpleNamespace(token_scopes=None)),
+                include_api_keys=False,
+                user=user,
+                db_session=db_session,
+                manageable_for=Permission.MANAGE_ACTIONS,
             )
             if snapshot.id in wanted
         }

@@ -25,6 +25,7 @@ from onyx.auth.permissions import (
     has_global_permission,
     has_permission,
     require_permission,
+    token_allows,
 )
 from onyx.auth.scoped_permissions import get_scoped_groups
 from onyx.auth.session_tokens import (
@@ -946,6 +947,7 @@ def get_valid_domains(
 
 @router.get("/users", tags=PUBLIC_API_TAGS)
 def list_all_users_basic_info(
+    request: Request,
     include_api_keys: bool = False,
     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
     db_session: Session = Depends(get_session),
@@ -953,7 +955,8 @@ def list_all_users_basic_info(
 ) -> list[MinimalUserSnapshot]:
     """``manageable_for``: only the users the caller can give a resource to
     with that permission. A scoped manager gets itself and the members of the
-    groups it manages, and a user without the permission gets none."""
+    groups it manages, and a user or a token without the permission gets
+    none."""
     if (
         manageable_for is not None
         and manageable_for not in RESOURCE_GRANTING_PERMISSIONS
@@ -962,13 +965,22 @@ def list_all_users_basic_info(
             OnyxErrorCode.INVALID_INPUT,
             "manageable_for must be a permission that gives resources.",
         )
-    authority = None if manageable_for is None else has_permission(user, manageable_for)
+    authority = None
+    if manageable_for is not None:
+        authority = (
+            has_permission(user, manageable_for)
+            if token_allows(request, manageable_for)
+            else PermissionAuthority.NONE
+        )
     if authority is PermissionAuthority.NONE:
         return []
     if (
         authority is None
         and get_security_settings().user_directory_admin_only
-        and Permission.READ_USERS not in get_effective_permissions(user)
+        and not (
+            Permission.READ_USERS in get_effective_permissions(user)
+            and token_allows(request, Permission.READ_USERS)
+        )
     ):
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS,
