@@ -15,6 +15,7 @@ import { useNavigation, usePathname, useSearchParams } from "@opal/navigation";
 import { loginPath } from "@/lib/auth/paths";
 import { Logo } from "@/lib/app/components/Logo";
 import { LOGOUT_DISABLED } from "@/lib/constants";
+import { connectStep } from "@/lib/integrations/connect";
 import { useMemberIntegrations } from "@/lib/integrations/hooks";
 import type { MemberIntegration } from "@/lib/integrations/types";
 import { isOAuthCallbackPath } from "@/lib/oauth/desktopCallback";
@@ -111,9 +112,11 @@ function GateForUser({ userId, onShowing }: GateForUserProps) {
         ? []
         : data
             .filter(
+              // Connect cannot fix every row, so only those block.
               (integration) =>
                 integration.access.required &&
-                integration.access.state === "not_connected"
+                integration.access.state === "not_connected" &&
+                connectStep(integration) !== null
             )
             .map((integration) => integration.id),
     [data]
@@ -341,7 +344,7 @@ function GateRow({
   const connected = integration.access.state === "connected";
   const note = connected
     ? stateCopy.memberLabel("connected")
-    : stateCopy.memberReason(integration.access);
+    : stateCopy.integrationReason(integration);
   return (
     <Section
       role="group"
@@ -380,6 +383,7 @@ function GateRow({
             returnPath={returnPath}
             onConnectFailed={onConnectFailed}
             onRedirect={onRedirect}
+            hideReason
           />
         </Section>
       )}
