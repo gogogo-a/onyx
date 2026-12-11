@@ -44,6 +44,7 @@ from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations import integration_catalog
 from onyx.integrations.access import set_member_on__no_commit
 from onyx.integrations.call_credentials import resolve_call_credentials
+from onyx.integrations.connection_models import read_oauth_client
 from onyx.integrations.connections import ConnectionProblem
 from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
@@ -1113,3 +1114,43 @@ def test_a_new_oauth_client_keeps_the_transport(
     assert {s.transport for s in list_mcp_servers(integration.id, db_session)} == {
         MCPTransport.SSE
     }
+
+
+def test_a_new_client_id_never_takes_the_old_secret(
+    db_session: Session, admin: User, vendor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _onyx_google(monkeypatch, vendor)
+    integration = _create(
+        db_session,
+        admin,
+        [
+            CatalogProductInput(key="gmail", url=f"{vendor}/mail/mcp"),
+            CatalogProductInput(key="drive", url=f"{vendor}/files/mcp", enabled=False),
+        ],
+    )
+
+    def set_client(client_id: str | None, client_secret: str | None) -> str | None:
+        update_integration__no_commit(
+            admin,
+            integration.id,
+            IntegrationUpdate(
+                oauth_client=OAuthClientInput(
+                    provider_mode=IntegrationOAuthProviderMode.DISCOVERY,
+                    client_id=client_id,
+                    client_secret=client_secret,
+                )
+            ),
+            db_session,
+        )
+        db_session.commit()
+        stored = get_oauth_client(db_session, integration.id)
+        assert stored is not None
+        credentials = read_oauth_client(stored)
+        assert credentials.client_id == client_id
+        return credentials.client_secret
+
+    # Onyx's own client, then a client of the organization's own.
+    assert set_client(None, None) is None
+    assert set_client("another", None) is None
+    assert set_client("another", "another-secret") == "another-secret"
+    assert set_client("another", None) == "another-secret"

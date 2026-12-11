@@ -866,7 +866,7 @@ def _validate_sign_in(
     auth_method: IntegrationAuthMethod | None,
     header_template: Mapping[str, str] | None,
     oauth_client: OAuthClientInput | None,
-    has_stored_client: bool,
+    stored_client: IntegrationOAuthClient | None,
 ) -> None:
     if auth_mode is IntegrationAuthMode.NONE:
         if auth_method is not None:
@@ -912,13 +912,13 @@ def _validate_sign_in(
             shape=shape,
             auth_mode=auth_mode,
             oauth_client=oauth_client,
-            has_stored_client=has_stored_client,
+            stored_client=stored_client,
         )
         return
     if auth_method is not IntegrationAuthMethod.OAUTH2:
         return
     if oauth_client is None:
-        if has_stored_client:
+        if stored_client is not None:
             return
         raise OnyxError(OnyxErrorCode.INVALID_INPUT, "Add the OAuth client settings.")
     mode = oauth_client.provider_mode
@@ -954,7 +954,7 @@ def _validate_client_credentials(
     shape: IntegrationShape,
     auth_mode: IntegrationAuthMode,
     oauth_client: OAuthClientInput | None,
-    has_stored_client: bool,
+    stored_client: IntegrationOAuthClient | None,
 ) -> None:
     if shape is not IntegrationShape.MCP_SERVER:
         raise OnyxError(
@@ -967,7 +967,7 @@ def _validate_client_credentials(
             "A client credentials sign-in is one connection for the organization.",
         )
     if oauth_client is None:
-        if has_stored_client:
+        if stored_client is not None:
             return
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
@@ -981,7 +981,14 @@ def _validate_client_credentials(
     if (
         not oauth_client.token_url
         or not oauth_client.client_id
-        or not (oauth_client.client_secret or has_stored_client)
+        # A stored secret serves only the same client.
+        or not (
+            oauth_client.client_secret
+            or (
+                stored_client is not None
+                and read_oauth_client(stored_client).client_id == oauth_client.client_id
+            )
+        )
     ):
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
@@ -996,11 +1003,19 @@ def _write_oauth_client(
     shape: IntegrationShape,
     org_credentials: Mapping[str, str],
     *,
-    keep_secret: bool,
     db_session: Session,
 ) -> None:
     preset_mode = shape is IntegrationShape.PRESET
-    client_secret = oauth_client.client_secret or org_credentials.get("client_secret")
+    # The client ID and its secret come from one place: the organization
+    # credentials of a preset when they name a client, else the OAuth client.
+    source = (
+        org_credentials
+        if org_credentials.get("client_id")
+        else {
+            "client_id": oauth_client.client_id,
+            "client_secret": oauth_client.client_secret,
+        }
+    )
     additional_params = oauth_client.additional_params
     if preset_mode:
         # A preset keeps its host settings here (``preset_host_values``).
@@ -1020,8 +1035,8 @@ def _write_oauth_client(
         scopes=oauth_client.scopes,
         additional_params=additional_params,
         pkce=oauth_client.pkce,
-        client_id=oauth_client.client_id or org_credentials.get("client_id") or None,
-        client_secret=(UNSET if keep_secret and not client_secret else client_secret),
+        client_id=source.get("client_id") or None,
+        client_secret=source.get("client_secret") or UNSET,
         db_session=db_session,
     )
 
@@ -1432,7 +1447,7 @@ def create_integration__no_commit(
         auth_method=auth_method,
         header_template=header_template,
         oauth_client=oauth_client,
-        has_stored_client=False,
+        stored_client=None,
     )
     org_credentials = (
         _preset_org_credentials(preset, config.organization_credentials)
@@ -1556,7 +1571,6 @@ def create_integration__no_commit(
             oauth_client,
             shape,
             org_credentials,
-            keep_secret=False,
             db_session=db_session,
         )
     if auth_method is IntegrationAuthMethod.CLIENT_CREDENTIALS:
@@ -1676,7 +1690,6 @@ def _apply_config(
                 or OAuthClientInput(provider_mode=IntegrationOAuthProviderMode.PRESET),
                 shape,
                 org_credentials,
-                keep_secret=True,
                 db_session=db_session,
             )
     return False
@@ -1787,7 +1800,7 @@ def update_integration__no_commit(
             auth_method=auth_method,
             header_template=header_template,
             oauth_client=request.oauth_client if "oauth_client" in fields else None,
-            has_stored_client=stored_client is not None,
+            stored_client=stored_client,
         )
     integration.auth_mode = auth_mode
     integration.auth_method = auth_method
@@ -1810,7 +1823,6 @@ def update_integration__no_commit(
             request.oauth_client,
             shape,
             {},
-            keep_secret=True,
             db_session=db_session,
         )
 

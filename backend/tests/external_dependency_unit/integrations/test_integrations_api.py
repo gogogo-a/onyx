@@ -972,21 +972,21 @@ def test_client_id_change_resets_connections_and_secret_change_does_not(
     assert stored is not None and stored.client_secret is not None
     assert stored.client_secret.get_value(apply_mask=False) == "secret-2"
 
-    keep_secret = OAuthClientInput(
+    new_client_id = OAuthClientInput(
         **client.model_dump(exclude={"has_client_secret"}),
         client_secret=None,
     )
-    keep_secret.client_id = "client-2"
+    new_client_id.client_id = "client-2"
     admin_api.update_integration(
-        detail.id, IntegrationUpdate(oauth_client=keep_secret), admin, db_session
+        detail.id, IntegrationUpdate(oauth_client=new_client_id), admin, db_session
     )
     db_session.expire_all()
     connection = get_connection(db_session, detail.id, member.id)
     assert connection is not None
     assert connection.status is IntegrationConnectionStatus.NEEDS_RECONNECT
     stored = get_oauth_client(db_session, detail.id)
-    assert stored is not None and stored.client_secret is not None
-    assert stored.client_secret.get_value(apply_mask=False) == "secret-2"
+    # The secret of the old client is not the new client's.
+    assert stored is not None and stored.client_secret is None
 
 
 def test_a_new_header_field_resets_connections_and_a_literal_change_does_not(

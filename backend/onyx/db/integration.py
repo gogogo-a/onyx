@@ -780,8 +780,9 @@ def upsert_oauth_client__no_commit(
     db_session: Session,
 ) -> IntegrationOAuthClient:
     """Write the OAuth client in the new format. An unset ``client_secret``
-    keeps the stored one. A new client id drops the registration of the old
-    one. A row in an old format keeps its client and registration."""
+    keeps the stored one for the same client id. A new client id drops the
+    secret and the registration of the old one: they never serve another
+    client. A row in an old format keeps its client and registration."""
     oauth_client = db_session.get(IntegrationOAuthClient, integration_id)
     if oauth_client is None:
         oauth_client = IntegrationOAuthClient(
@@ -804,6 +805,8 @@ def upsert_oauth_client__no_commit(
         oauth_client.registration = stored.registration or None  # ty: ignore[invalid-assignment]
     if is_set(client_secret):
         oauth_client.client_secret = client_secret  # ty: ignore[invalid-assignment]
+    elif client_id != stored.client_id:
+        oauth_client.client_secret = None
     elif legacy:
         oauth_client.client_secret = stored.client_secret  # ty: ignore[invalid-assignment]
     oauth_client.legacy_format = None
