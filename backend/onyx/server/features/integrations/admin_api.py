@@ -36,7 +36,6 @@ from onyx.integrations.service import (
     list_admin_integrations,
     load_unloaded_mcp_actions,
     organization_status,
-    preset_views,
     refresh_actions__no_commit,
     save_connection_fields__no_commit,
     set_admin_actions__no_commit,
@@ -57,7 +56,6 @@ from onyx.server.features.integrations.models import (
     IntegrationUpdate,
     OpenApiConfigView,
     OpenApiEndpointsRequest,
-    PresetView,
     ServerUrlRequest,
 )
 
@@ -89,13 +87,6 @@ def list_requested_integrations(
     db_session: Session = Depends(get_session),
 ) -> list[RequestedServer]:
     return requested_servers(user, db_session)
-
-
-@router.get("/presets")
-def list_integration_presets(
-    _: User = Depends(_manager),
-) -> list[PresetView]:
-    return preset_views()
 
 
 @router.post("/openapi-import")

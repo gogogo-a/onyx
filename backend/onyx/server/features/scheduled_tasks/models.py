@@ -2,7 +2,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
-from onyx.db.enums import ExternalAppType, IntegrationKind
+from onyx.db.enums import IntegrationKind
 from onyx.integrations.connection_models import IntegrationStatus
 from onyx.integrations.models import ActionSettings, EffectivePolicy
 
@@ -22,15 +22,17 @@ class TaskIntegrationView(BaseModel):
     id: int
     name: str
     kind: IntegrationKind
-    app_type: ExternalAppType | None
+    # Always null. Released mobile builds refuse a view without the key
+    # (TECH-DEBT.md#app-type-null-in-task-views).
+    app_type: None = None
     status: IntegrationStatus
     actions: list[TaskActionView]
     enabled: bool
     # The stored settings of the task for the integration; None when not
     # enabled.
     action_settings: ActionSettings | None
-    # False: a run does not use the integration now (an admin turned it off,
-    # or Craft cannot run it). The task keeps its settings.
+    # False: a run does not use the integration now (an admin turned it
+    # off). The task keeps its settings.
     runnable: bool
 
 
