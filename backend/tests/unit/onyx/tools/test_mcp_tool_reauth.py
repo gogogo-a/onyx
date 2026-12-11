@@ -216,6 +216,7 @@ def test_a_token_near_expiry_resolves_again_once(
 
     resolve.assert_called_once()
     assert resolve.call_args.args[0].integration_id == 5
+    assert resolve.call_args.kwargs["mcp_server_url"] == "https://mcp.example/mcp"
     assert call.call_args.kwargs["connection_headers"]["Authorization"] == (
         "Bearer fresh"
     )

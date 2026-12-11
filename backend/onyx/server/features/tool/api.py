@@ -42,7 +42,7 @@ from onyx.db.models import ApiApp, Integration, IntegrationConnection, Tool, Use
 from onyx.db.tools import get_tools, get_tools_by_ids
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
-from onyx.integrations.access import set_member_on__no_commit
+from onyx.integrations.access import set_member_switch__no_commit
 from onyx.integrations.connection_models import (
     ConnectionSecret,
     literal_header_value,
@@ -540,7 +540,7 @@ def update_tool_user_preferences(
         raise OnyxError(
             OnyxErrorCode.INSUFFICIENT_PERMISSIONS, "Plugin is not available"
         )
-    set_member_on__no_commit(user.id, integration, request.enabled_in_chat, db_session)
+    set_member_switch__no_commit(user, integration, request.enabled_in_chat, db_session)
     db_session.commit()
     return ToolUserPreferences(enabled_in_chat=request.enabled_in_chat)
 

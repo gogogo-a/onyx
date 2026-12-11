@@ -12,11 +12,10 @@ from onyx.db.enums import IntegrationAuthMode, Permission, PluginInstallationPol
 from onyx.db.integration_access import load_user_integration_states
 from onyx.db.integration_connection import delete_connection__no_commit
 from onyx.db.models import User
-from onyx.error_handling.error_codes import OnyxErrorCode
-from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.access import (
     agent_integration_ids_for_user,
     set_member_on__no_commit,
+    set_member_switch__no_commit,
 )
 from onyx.integrations.connections import (
     IntegrationStatus,
@@ -126,15 +125,9 @@ def set_integration_enabled(
     user: User = Depends(_member),
     db_session: Session = Depends(get_session),
 ) -> MemberIntegration:
-    """Connect or Disconnect an integration with a shared or no sign-in. An
-    individual sign-in connects through its own sign-in."""
+    """Connect or Disconnect an integration."""
     integration = get_member_integration(user, integration_id, db_session)
-    if integration.auth_mode is IntegrationAuthMode.INDIVIDUAL:
-        raise OnyxError(
-            OnyxErrorCode.INVALID_INPUT,
-            f"Sign in to {integration.name} to connect it.",
-        )
-    set_member_on__no_commit(user.id, integration, request.enabled, db_session)
+    set_member_switch__no_commit(user, integration, request.enabled, db_session)
     db_session.commit()
     return member_view(user, integration, db_session)
 

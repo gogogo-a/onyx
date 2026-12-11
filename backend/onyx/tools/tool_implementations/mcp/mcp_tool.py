@@ -331,7 +331,9 @@ class MCPTool(Tool):
                 or credentials_near_expiry(self._credentials)
             ):
                 resolved = resolve_fresh_call_credentials(
-                    self._credentials, self._acting_user_id
+                    self._credentials,
+                    self._acting_user_id,
+                    mcp_server_url=self._server_url,
                 )
                 if isinstance(resolved, ConnectionProblem):
                     logger.warning(

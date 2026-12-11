@@ -15,6 +15,7 @@ from onyx.db.enums import (
     IntegrationConnectionStatus,
     PluginInstallationPolicy,
 )
+from onyx.db.integration import list_mcp_servers
 from onyx.db.integration_connection import get_connection_by_id
 from onyx.db.models import Integration, User
 from onyx.integrations.call_credentials import (
@@ -158,6 +159,31 @@ def test_a_call_that_resolves_again_reads_the_current_rows(
     assert fresh.headers == {"Authorization": "Bearer a"}
     assert isinstance(deleted, ConnectionProblem)
     assert deleted.code is ConnectionState.NOT_SET_UP
+
+
+def test_a_call_to_a_server_turned_off_or_moved_does_not_resolve(
+    db_session: Session, integration: Integration, make_test_user: MakeTestUser
+) -> None:
+    user = make_test_user("server_changed")
+    add_connection(
+        db_session, integration, user.id, ConnectionSecret(fields={"api_key": "a"})
+    )
+    call = _credentials(db_session, integration, user)
+    (server,) = list_mcp_servers(integration.id, db_session)
+
+    on = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
+    server.enabled = False
+    db_session.commit()
+    off = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
+    server.enabled = True
+    server.server_url = "https://mcp.example.com/other"
+    db_session.commit()
+    moved = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
+
+    assert not isinstance(on, ConnectionProblem)
+    assert isinstance(off, ConnectionProblem)
+    assert off.code is ConnectionState.NOT_SET_UP
+    assert isinstance(moved, ConnectionProblem)
 
 
 def test_a_call_after_an_admin_turns_the_integration_off_does_not_resolve(

@@ -27,6 +27,8 @@ from onyx.db.scoped_permissions import (
 )
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
+from onyx.integrations.connection_models import ConnectionState
+from onyx.integrations.connections import integration_status
 from onyx.integrations.policy import (
     agent_integration_ids,
     persona_link_settings,
@@ -94,7 +96,8 @@ def mentionable_integrations(
 def set_member_on__no_commit(
     user_id: UUID, integration: Integration, on: bool, db_session: Session
 ) -> None:
-    """The one path of a user's on/off choice. Connect turns the integration
+    """The one path that saves a user's on/off choice (a member's switch goes
+    through ``set_member_switch__no_commit``). Connect turns the integration
     on for the user. Disconnect turns it off and deletes the user's
     connection of an individual sign-in. A Required integration cannot go
     off. NOT_FOUND when the user has no access."""
@@ -110,6 +113,21 @@ def set_member_on__no_commit(
         if integration.auth_mode is IntegrationAuthMode.INDIVIDUAL:
             delete_connection__no_commit(db_session, integration.id, user_id)
     set_integration_preferences__no_commit(user_id, [integration.id], on, db_session)
+
+
+def set_member_switch__no_commit(
+    user: User, integration: Integration, on: bool, db_session: Session
+) -> None:
+    """A member's Connect or Disconnect switch. An individual sign-in that is
+    not connected connects through its own sign-in."""
+    if on and integration.auth_mode is IntegrationAuthMode.INDIVIDUAL:
+        status = integration_status(integration, user, db_session)
+        if status.state is not ConnectionState.CONNECTED:
+            raise OnyxError(
+                OnyxErrorCode.INVALID_INPUT,
+                status.reason or f"Sign in to {integration.name} to connect it.",
+            )
+    set_member_on__no_commit(user.id, integration, on, db_session)
 
 
 def turn_on_after_connect__no_commit(

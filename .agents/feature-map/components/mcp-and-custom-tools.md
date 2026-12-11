@@ -378,8 +378,8 @@ it.
   user's choice. Connect turns an integration on for the user: the user's own
   connection (`save_connection_fields__no_commit`, and
   `complete_integration_oauth` in the transaction of the grant) or
-  `PUT /integrations/{id}/enabled` for a shared or no sign-in (an individual
-  sign-in gives 400). Disconnect (`DELETE /integrations/{id}/connection`)
+  `PUT /integrations/{id}/enabled` (an individual sign-in that is not
+  connected gives 400). Disconnect (`DELETE /integrations/{id}/connection`)
   turns it off and deletes the user's connection of an individual sign-in.
   `PATCH /tool/{id}/preferences` uses the same path. A Required integration
   cannot go off. Disconnect of a Required integration with an individual
@@ -448,7 +448,10 @@ login token that expires within `REFRESH_SKEW` resolves again
 (`integrations/call_credentials.py:resolve_fresh_call_credentials`), and so does
 each call with an OAuth provider, because the provider sends the stored token.
 A credential resolved again whose `sign_in_host` differs from construction's is
-a problem: the call still holds the old endpoint. The REST and preset tools use
+a problem: the call still holds the old endpoint. An MCP call resolved again is
+also a problem when no MCP server that is on has the call's URL (a product
+turned off or moved during the chat); a call that does not resolve again keeps
+its server until the chat run ends. The REST and preset tools use
 the same check. `mcp_oauth_provider` also checks `sign_in_host` after each
 stored-token read (`IntegrationTokenStorage.check_destination`), because the SDK
 reads the token again later in the call.
@@ -550,8 +553,9 @@ is saved as no row, so it follows the admin, except Ask and Auto: they are kept,
 because they are the user's only way to make an agent's Allow stricter again.
 - The access routes take the integration id (logic in
   `integrations/access.py`):
-  `PUT /integrations/{id}/enabled` writes the user's on/off choice of a
-  shared or no sign-in (Required cannot go off; no access gives 404),
+  `PUT /integrations/{id}/enabled` writes the user's on/off choice
+  (an individual sign-in turns on only when it is connected; Required
+  cannot go off; no access gives 404),
   `PUT /admin/integrations/{id}/availability` sets who gets the integration
   in one write: `state` off, available or required is the company setting,
   `group_settings` changes groups with the same values, and `user_ids`

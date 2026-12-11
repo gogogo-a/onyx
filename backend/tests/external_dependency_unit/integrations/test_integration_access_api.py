@@ -19,6 +19,7 @@ from onyx.db.enums import (
     Permission,
     PluginInstallationPolicy,
 )
+from onyx.db.integration_access import set_integration_preferences__no_commit
 from onyx.db.models import Integration, Persona, User, User__UserGroup, UserGroup
 from onyx.error_handling.exceptions import OnyxError
 from onyx.integrations.connection_models import ConnectionState
@@ -447,6 +448,22 @@ def test_connect_and_disconnect_turn_an_integration_on_and_off(
     assert (access.state, access.user_enabled) == (
         MemberIntegrationState.CONNECTED,
         True,
+    )
+    # An individual sign-in that works turns on with Connect.
+    set_integration_preferences__no_commit(member.id, [individual], False, db_session)
+    db_session.commit()
+    assert _set_enabled(member, individual, True, db_session).state is (
+        MemberIntegrationState.CONNECTED
+    )
+    # Off deletes the member's sign-in, as Disconnect does.
+    access = _set_enabled(member, individual, False, db_session)
+    assert (access.state, access.reason) == (
+        MemberIntegrationState.NOT_CONNECTED,
+        IntegrationStateReason.TURNED_OFF,
+    )
+    assert _status(lambda: _set_enabled(member, individual, True, db_session)) == 400
+    api.save_member_connection(
+        individual, ConnectionFieldsRequest(fields={"api_key": "k"}), member, db_session
     )
     disconnected = api.delete_member_connection(individual, member, db_session)
     assert (disconnected.access.state, disconnected.access.reason) == (
