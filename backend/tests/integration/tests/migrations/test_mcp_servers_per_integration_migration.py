@@ -244,6 +244,162 @@ def test_a_downgrade_keeps_a_server_that_is_on(engine: Engine) -> None:
             )
 
 
+def test_a_downgrade_names_the_kept_actions_by_their_tool_names(
+    engine: Engine,
+) -> None:
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+    settings = (
+        '{"default": "ask", '
+        '"actions": {"gmail__search": "allow", "drive__list": "blocked"}}'
+    )
+    with engine.begin() as conn:
+        user_id = _insert_user(conn, "unprefix")
+        integration_id = conn.execute(
+            text(
+                "INSERT INTO integration (kind, name, installation_policy, "
+                "auth_mode, catalog_key) VALUES ('mcp', :name, 'AVAILABLE', "
+                "'individual', 'google_workspace') RETURNING id"
+            ),
+            {"name": f"unprefix-{uuid4().hex[:8]}"},
+        ).scalar_one()
+        gmail = _insert_product(conn, integration_id, "gmail", True)
+        drive = _insert_product(conn, integration_id, "drive", True)
+        for server_id, key in ((gmail, "gmail__search"), (drive, "drive__list")):
+            conn.execute(
+                text(
+                    "INSERT INTO integration_action (integration_id, key, source, "
+                    "display_name, mcp_server_id) VALUES (:id, :key, 'mcp', :key, "
+                    ":server_id)"
+                ),
+                {"id": integration_id, "key": key, "server_id": server_id},
+            )
+        for key, policy in (
+            ("gmail__search", "blocked"),
+            ("drive__list", "blocked"),
+            ("", "ask"),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO integration_action_policy (integration_id, action, "
+                    "policy) VALUES (:id, :key, :policy)"
+                ),
+                {"id": integration_id, "key": key, "policy": policy},
+            )
+        persona_id = conn.execute(text("SELECT min(id) FROM persona")).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO persona__integration (persona_id, integration_id, "
+                "action_settings) VALUES (:persona_id, :id, CAST(:settings AS jsonb))"
+            ),
+            {"persona_id": persona_id, "id": integration_id, "settings": settings},
+        )
+        task_id = conn.execute(
+            text(
+                "INSERT INTO scheduled_task (id, user_id, name, prompt, "
+                "editor_mode, rrule) VALUES (:id, :user_id, 'Digest', 'Summarize', "
+                "'advanced', 'FREQ=DAILY') RETURNING id"
+            ),
+            {"id": uuid4(), "user_id": user_id},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO scheduled_task__integration (scheduled_task_id, "
+                "integration_id, action_settings) VALUES (:task_id, :id, "
+                "CAST(:settings AS jsonb))"
+            ),
+            {"task_id": task_id, "id": integration_id, "settings": settings},
+        )
+        session_id = conn.execute(
+            text(
+                "INSERT INTO chat_session (id, user_id, persona_id, deleted, "
+                "shared_status, onyxbot_flow) VALUES (:id, :user_id, :persona_id, "
+                "false, 'PRIVATE', false) RETURNING id"
+            ),
+            {"id": uuid4(), "user_id": user_id, "persona_id": persona_id},
+        ).scalar_one()
+        message_id = conn.execute(
+            text(
+                "INSERT INTO chat_message (chat_session_id, message, token_count, "
+                "message_type) VALUES (:session_id, 'hi', 1, 'ASSISTANT') "
+                "RETURNING id"
+            ),
+            {"session_id": session_id},
+        ).scalar_one()
+        approvals = {
+            key: conn.execute(
+                text(
+                    "INSERT INTO approval_request (id, chat_session_id, "
+                    "chat_message_id, integration_id, action_id, tool_call_id, "
+                    "tool_name, display_name, arguments) VALUES (:id, :session_id, "
+                    ":message_id, :integration_id, :key, 'call', :key, :key, "
+                    "'{}'::jsonb) RETURNING id"
+                ),
+                {
+                    "id": uuid4(),
+                    "session_id": session_id,
+                    "message_id": message_id,
+                    "integration_id": integration_id,
+                    "key": key,
+                },
+            ).scalar_one()
+            for key in ("gmail__search", "drive__list")
+        }
+
+    try:
+        downgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision=BEFORE)
+
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT key FROM integration_action WHERE integration_id = :id"),
+                {"id": integration_id},
+            ).scalars().all() == ["search"]
+            assert set(
+                conn.execute(
+                    text(
+                        "SELECT action, policy FROM integration_action_policy "
+                        "WHERE integration_id = :id"
+                    ),
+                    {"id": integration_id},
+                ).all()
+            ) == {("search", "blocked"), ("", "ask")}
+            for link in ("persona__integration", "scheduled_task__integration"):
+                assert conn.execute(
+                    text(
+                        f"SELECT action_settings FROM {link} WHERE integration_id = :id"
+                    ),
+                    {"id": integration_id},
+                ).scalar_one() == {"default": "ask", "actions": {"search": "allow"}}
+            assert {
+                row.id: row.action_id
+                for row in conn.execute(
+                    text(
+                        "SELECT id, action_id FROM approval_request "
+                        "WHERE chat_session_id = :id"
+                    ),
+                    {"id": session_id},
+                )
+            } == {
+                approvals["gmail__search"]: "search",
+                approvals["drive__list"]: "drive__list",
+            }
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM scheduled_task WHERE id = :id"), {"id": task_id}
+            )
+            conn.execute(
+                text("DELETE FROM chat_session WHERE id = :id"), {"id": session_id}
+            )
+            conn.execute(
+                text("DELETE FROM integration WHERE id = :id"), {"id": integration_id}
+            )
+            conn.execute(
+                text("DELETE FROM mcp_server WHERE id IN (:gmail, :drive)"),
+                {"gmail": gmail, "drive": drive},
+            )
+            conn.execute(text('DELETE FROM "user" WHERE id = :id'), {"id": user_id})
+
+
 def _insert_user(
     conn: Connection,
     tag: str,

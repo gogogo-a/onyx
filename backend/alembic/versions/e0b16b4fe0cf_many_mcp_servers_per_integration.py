@@ -297,6 +297,49 @@ def downgrade() -> None:
             "UPDATE integration SET mcp_server_id = mcp_server.id FROM mcp_server "
             "WHERE mcp_server.integration_id = integration.id"
         )
+        # The previous release names an action by the tool name alone. The
+        # action keys of the kept server lose their product prefix, and so do
+        # the policies, agent and task settings and approvals that name them.
+        # Keys of the products that went name no action of the previous
+        # release, so their policies and settings go too.
+        op.execute(
+            "UPDATE integration_action a "
+            "SET key = substr(a.key, length(s.product_key) + 3) "
+            "FROM mcp_server s WHERE s.integration_id = a.integration_id "
+            "AND s.product_key IS NOT NULL "
+            "AND left(a.key, length(s.product_key) + 2) = s.product_key || '__'"
+        )
+        op.execute(
+            "DELETE FROM integration_action_policy p USING mcp_server s "
+            "WHERE s.integration_id = p.integration_id "
+            "AND s.product_key IS NOT NULL AND p.action <> '' "
+            "AND left(p.action, length(s.product_key) + 2) <> s.product_key || '__'"
+        )
+        op.execute(
+            "UPDATE integration_action_policy p "
+            "SET action = substr(p.action, length(s.product_key) + 3) "
+            "FROM mcp_server s WHERE s.integration_id = p.integration_id "
+            "AND s.product_key IS NOT NULL AND p.action <> ''"
+        )
+        op.execute(
+            "UPDATE approval_request r "
+            "SET action_id = substr(r.action_id, length(s.product_key) + 3) "
+            "FROM mcp_server s WHERE s.integration_id = r.integration_id "
+            "AND s.product_key IS NOT NULL "
+            "AND left(r.action_id, length(s.product_key) + 2) = s.product_key || '__'"
+        )
+        for link in ("persona__integration", "scheduled_task__integration"):
+            op.execute(
+                f"UPDATE {link} l SET action_settings = jsonb_set("
+                "l.action_settings, '{actions}', coalesce(("
+                "SELECT jsonb_object_agg(substr(e.key, length(s.product_key) + 3), "
+                "e.value) FROM jsonb_each(l.action_settings -> 'actions') e "
+                "WHERE left(e.key, length(s.product_key) + 2) = "
+                "s.product_key || '__'), '{}'::jsonb)) "
+                "FROM mcp_server s WHERE s.integration_id = l.integration_id "
+                "AND s.product_key IS NOT NULL "
+                "AND jsonb_typeof(l.action_settings -> 'actions') = 'object'"
+            )
         # A catalog integration with no product turned on yet has no server,
         # which the previous release cannot hold.
         op.execute(
