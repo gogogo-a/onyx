@@ -31,6 +31,14 @@ from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 MODULE = "onyx.tools.tool_implementations.mcp.mcp_tool"
 
 
+@pytest.fixture(autouse=True)
+def _server_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "onyx.tools.tool_implementations.mcp.mcp_tool.mcp_server_problem",
+        lambda *_args: None,
+    )
+
+
 def _http_error(
     status: int, url: str = "https://mcp.example/mcp"
 ) -> httpx2.HTTPStatusError:
@@ -49,6 +57,7 @@ def _wrapped_unauthorized() -> Exception:
 
 def _tool(credentials: CallCredentials) -> MCPTool:
     return MCPTool(
+        mcp_server_id=3,
         integration_id=5,
         integration_name="test",
         namespace_description=None,
@@ -216,7 +225,6 @@ def test_a_token_near_expiry_resolves_again_once(
 
     resolve.assert_called_once()
     assert resolve.call_args.args[0].integration_id == 5
-    assert resolve.call_args.kwargs["mcp_server_url"] == "https://mcp.example/mcp"
     assert call.call_args.kwargs["connection_headers"]["Authorization"] == (
         "Bearer fresh"
     )

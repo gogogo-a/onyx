@@ -1,7 +1,8 @@
 """The MCP server link moves from integration.mcp_server_id to
 mcp_server.integration_id, each MCP action records its server, and an
 integration whose server was shared with a group can be deleted. A
-downgrade drops a catalog integration that has no server. An integration has no Default
+downgrade drops a catalog integration that has no server and keeps a server
+that is on. An integration has no Default
 setting: the upgrade keeps it on for each user who had it on. Shares become
 grants and group settings, and a private integration is given to its owner,
 so nobody loses access."""
@@ -186,6 +187,61 @@ def test_a_downgrade_drops_a_catalog_integration_with_no_server(engine: Engine) 
             ).scalar_one()
             == 0
         )
+
+
+def _insert_product(
+    conn: Connection, integration_id: int, product: str, enabled: bool
+) -> int:
+    return conn.execute(
+        text(
+            "INSERT INTO mcp_server (owner, name, server_url, status, "
+            "available_in_craft, is_public, sends_chat_file_ids, "
+            "oauth_provider_mode, oauth_cimd_enabled, integration_id, enabled, "
+            "product_key) VALUES ('admin@example.com', :name, "
+            "'https://mcp.example.com/mcp', 'CREATED', false, true, false, "
+            "'AUTO_DISCOVERY', true, :integration_id, :enabled, :name) "
+            "RETURNING id"
+        ),
+        {"name": product, "integration_id": integration_id, "enabled": enabled},
+    ).scalar_one()
+
+
+def test_a_downgrade_keeps_a_server_that_is_on(engine: Engine) -> None:
+    upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
+    with engine.begin() as conn:
+        mixed, all_off = (
+            conn.execute(
+                text(
+                    "INSERT INTO integration (kind, name, installation_policy, "
+                    "auth_mode, catalog_key) VALUES ('mcp', :name, 'AVAILABLE', "
+                    "'individual', 'google_workspace') RETURNING id"
+                ),
+                {"name": f"{tag}-{uuid4().hex[:8]}"},
+            ).scalar_one()
+            for tag in ("mixed", "all-off")
+        )
+        _insert_product(conn, mixed, "gmail", False)
+        on = _insert_product(conn, mixed, "drive", True)
+        first_off = _insert_product(conn, all_off, "gmail", False)
+        _insert_product(conn, all_off, "drive", False)
+
+    downgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision=BEFORE)
+
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(
+                text(
+                    "SELECT id, mcp_server_id, enabled FROM integration "
+                    "WHERE id IN (:mixed, :all_off) ORDER BY id"
+                ),
+                {"mixed": mixed, "all_off": all_off},
+            ).all() == [(mixed, on, True), (all_off, first_off, False)]
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM mcp_server WHERE id IN (:on, :first_off)"),
+                {"on": on, "first_off": first_off},
+            )
 
 
 def _insert_user(

@@ -448,11 +448,11 @@ login token that expires within `REFRESH_SKEW` resolves again
 (`integrations/call_credentials.py:resolve_fresh_call_credentials`), and so does
 each call with an OAuth provider, because the provider sends the stored token.
 A credential resolved again whose `sign_in_host` differs from construction's is
-a problem: the call still holds the old endpoint. An MCP call resolved again is
-also a problem when no MCP server that is on has the call's URL (a product
-turned off or moved during the chat); a call that does not resolve again keeps
-its server until the chat run ends. The REST and preset tools use
-the same check. `mcp_oauth_provider` also checks `sign_in_host` after each
+a problem: the call still holds the old endpoint. The REST and preset tools use
+the same check. Before each call, for every sign-in method, an MCP tool reads
+its own server by id (`integrations/call_credentials.py:mcp_server_problem`); the call is a
+problem when that server is gone, off, or at another URL. Another server of
+the integration that is on at the same URL does not count. `mcp_oauth_provider` also checks `sign_in_host` after each
 stored-token read (`IntegrationTokenStorage.check_destination`), because the SDK
 reads the token again later in the call.
 For OAuth2 on a non-SSE transport, construction reads the server settings
@@ -463,8 +463,10 @@ OAuth2 grant that the SDK cannot renew without the browser
 access token (`rejected_token_fingerprint`), sets an API key or OAuth2 connection
 to Needs reconnect (`mark_credential_rejected`). The mark compares that token,
 which the SDK can have renewed during the call, with the stored one. A failed refresh or a 403
-`insufficient_scope` shows the reconnect card but keeps the connection. Refresh actions does the same and answers
-"refused the credential", not "Could not reach".
+`insufficient_scope` shows the reconnect card but keeps the connection. Refresh actions
+answers "refused the credential", not "Could not reach", and marks the shared
+credential Needs reconnect only when every server that is on refused it; a
+timeout or other failure of one server keeps it.
 `RestTool`, `GraphQLTool` and `PresetActionTool` do the same refresh and mark
 through `fresh_call_credentials` and `note_rejected_credential`
 (`tools/tool_implementations/http_request.py`).

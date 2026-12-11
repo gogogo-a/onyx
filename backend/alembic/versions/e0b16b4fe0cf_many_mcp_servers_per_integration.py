@@ -280,10 +280,18 @@ def downgrade() -> None:
         op.drop_constraint(_KIND_ROW_CHECK, "integration", type_="check")
         op.add_column("integration", sa.Column("mcp_server_id", sa.Integer()))
         # The previous release holds one server for each integration: the
-        # first one stays, and the others go with their actions.
+        # oldest server that is on stays, else the oldest one, and the others
+        # go with their actions. An integration whose kept server is off goes
+        # off, because the previous release has no off server.
         op.execute(
             "DELETE FROM mcp_server s WHERE EXISTS (SELECT 1 FROM mcp_server f "
-            "WHERE f.integration_id = s.integration_id AND f.id < s.id)"
+            "WHERE f.integration_id = s.integration_id AND ((f.enabled AND NOT "
+            "s.enabled) OR (f.enabled = s.enabled AND f.id < s.id)))"
+        )
+        op.execute(
+            "UPDATE integration SET enabled = false FROM mcp_server "
+            "WHERE mcp_server.integration_id = integration.id "
+            "AND NOT mcp_server.enabled"
         )
         op.execute(
             "UPDATE integration SET mcp_server_id = mcp_server.id FROM mcp_server "

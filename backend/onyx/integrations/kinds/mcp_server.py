@@ -190,8 +190,8 @@ def prepare_mcp_actions_fetch(
         actions: list[IntegrationActionSpec] = []
         listings: list[MCPToolListing] = []
         failed_server_ids: list[int] = []
-        # The servers share one credential: one that accepts it shows that a
-        # refusal by another is not about the credential.
+        # The servers share one credential: only a refusal by every server
+        # shows that the credential is bad, not a server's own failure.
         refusals: list[str | None] = []
         for endpoint, result in zip(endpoints, results, strict=True):
             if not isinstance(result, Exception):
@@ -215,7 +215,12 @@ def prepare_mcp_actions_fetch(
                 or has_unauthorized_response(result)
             ):
                 refusals.append(rejected_token_fingerprint)
-        if reject_credentials and credentials is not None and not listings:
+        if (
+            reject_credentials
+            and credentials is not None
+            and refusals
+            and len(refusals) == len(endpoints)
+        ):
             for rejected_token_fingerprint in refusals:
                 mark_credential_rejected(
                     credentials, rejected_token_fingerprint=rejected_token_fingerprint
@@ -391,6 +396,7 @@ class McpServerKindHandler(IntegrationKindHandler):
                 integration_name=integration.name,
                 namespace_description=integration.description,
                 server_url=endpoint.url,
+                mcp_server_id=endpoint.mcp_server_id,
                 transport=endpoint.transport,
                 action_key=action.key,
                 tool_name=tool_name,
@@ -483,15 +489,21 @@ class McpServerKindHandler(IntegrationKindHandler):
             ),
             None,
         )
+        # A cached target can outlive its server. It still claims the request,
+        # so a broader integration on the host cannot send its own credential,
+        # and a bare tool name would miss the policies of a product's keys.
+        if endpoint is None:
+            return _blocked_unclassifiable(
+                integration.id,
+                f"The {integration.name} server at this address is no longer on; "
+                "blocked.",
+                prefix_length,
+            )
         counts: Counter[str] = Counter(classification.tool_names)
         actions = [
             MatchedIntegrationAction(
                 integration_id=integration.id,
-                action_key=(
-                    action_key := endpoint.action_key(tool_name)
-                    if endpoint is not None
-                    else tool_name
-                ),
+                action_key=(action_key := endpoint.action_key(tool_name)),
                 display_name=tool_name,
                 description=(
                     f"Call the “{tool_name}” tool on {integration.name}."

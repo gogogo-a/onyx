@@ -11,6 +11,7 @@ from onyx.integrations.call_credentials import (
     credentials_near_expiry,
     mark_credential_rejected,
     mcp_oauth_provider,
+    mcp_server_problem,
     resolve_fresh_call_credentials,
     scope_step_up,
 )
@@ -116,6 +117,7 @@ class MCPTool(Tool):
         integration_name: str,
         namespace_description: str | None,
         server_url: str,
+        mcp_server_id: int,
         transport: MCPTransport | None,
         action_key: str,
         tool_name: str,
@@ -134,7 +136,9 @@ class MCPTool(Tool):
         """`action_key`: the key of the integration action. `tool_name`: the
         name the server knows, which a product's action key prefixes.
         `chat_meta`: the chat's values to send in the MCP _meta of each call,
-        for a server with `sends_chat_file_ids`."""
+        for a server with `sends_chat_file_ids`. `mcp_server_id`: the stored
+        server of the tool, which each call checks is still on at
+        `server_url`."""
         self.approval = approval
         # Media in a result become files that the readers of this chat can open.
         self._chat_session_id = chat_session_id
@@ -150,6 +154,7 @@ class MCPTool(Tool):
         self._integration_name = integration_name
         self._namespace_description = namespace_description
         self._server_url = server_url
+        self._mcp_server_id = mcp_server_id
         self._transport = transport
         self._acting_user_id = acting_user_id
         self._credentials = credentials
@@ -325,15 +330,15 @@ class MCPTool(Tool):
                     self._name,
                     denylisted,
                 )
+            server_problem = mcp_server_problem(self._mcp_server_id, self._server_url)
             if (
-                self._oauth_server is not None
+                server_problem is not None
+                or self._oauth_server is not None
                 or self._awaits_reconnect
                 or credentials_near_expiry(self._credentials)
             ):
-                resolved = resolve_fresh_call_credentials(
-                    self._credentials,
-                    self._acting_user_id,
-                    mcp_server_url=self._server_url,
+                resolved = server_problem or resolve_fresh_call_credentials(
+                    self._credentials, self._acting_user_id
                 )
                 if isinstance(resolved, ConnectionProblem):
                     logger.warning(

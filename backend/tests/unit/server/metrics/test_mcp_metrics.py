@@ -40,8 +40,17 @@ _NO_AUTH = CallCredentials(
 )
 
 
+@pytest.fixture(autouse=True)
+def _server_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "onyx.tools.tool_implementations.mcp.mcp_tool.mcp_server_problem",
+        lambda *_args: None,
+    )
+
+
 def _mcp_tool(credentials: CallCredentials = _NO_AUTH) -> MCPTool:
     return MCPTool(
+        mcp_server_id=3,
         integration_id=1,
         integration_name="Customer MCP",
         namespace_description=None,

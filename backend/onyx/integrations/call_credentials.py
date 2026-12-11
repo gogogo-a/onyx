@@ -21,6 +21,7 @@ from onyx.db.integration_connection import (
     get_oauth_client,
     mark_connection_needs_reconnect__no_commit,
 )
+from onyx.db.mcp import get_mcp_server_by_id
 from onyx.db.models import Integration, IntegrationConnection, User
 from onyx.db.users import fetch_user_by_id
 from onyx.integrations.connection_models import (
@@ -146,18 +147,28 @@ _SETTINGS_CHANGED = ConnectionProblem(
 )
 
 
+def mcp_server_problem(mcp_server_id: int, server_url: str) -> ConnectionProblem | None:
+    """A problem when the MCP server of a tool is gone, off, or has another
+    URL than ``server_url``, the one the tool sends to. A chat run keeps
+    its tools, so each call checks its server: a server that goes off or
+    moves keeps the sign-in host and the connections."""
+    with get_session_with_current_tenant() as db_session:
+        try:
+            server = get_mcp_server_by_id(mcp_server_id, db_session)
+        except ValueError:
+            return _SETTINGS_CHANGED
+        if not server.enabled or server.server_url != server_url:
+            return _SETTINGS_CHANGED
+    return None
+
+
 def resolve_fresh_call_credentials(
-    credentials: CallCredentials,
-    acting_user_id: UUID | None,
-    *,
-    mcp_server_url: str | None = None,
+    credentials: CallCredentials, acting_user_id: UUID | None
 ) -> CallCredentials | ConnectionProblem:
     """``resolve_call_credentials`` in a session of its own, for a call that
     runs after construction. A problem when the caller no longer has access
-    to the integration, when the endpoint changed since ``credentials``
-    (the call still sends to the old one), and when no MCP server that is on
-    has ``mcp_server_url``, the URL that the call sends to. A server that
-    goes off or moves keeps the sign-in host, so only the URL shows it."""
+    to the integration, and when the endpoint changed since ``credentials``:
+    the call still sends to the old one."""
     with get_session_with_current_tenant() as db_session:
         integration = get_integration_by_id(credentials.integration_id, db_session)
         acting_user = (
@@ -174,13 +185,6 @@ def resolve_fresh_call_credentials(
                 code=ConnectionState.NOT_SET_UP,
                 reason="The integration is no longer available.",
             )
-        if mcp_server_url is not None and all(
-            endpoint.url != mcp_server_url
-            for endpoint in load_mcp_server_config(
-                integration, db_session
-            ).enabled_endpoints
-        ):
-            return _SETTINGS_CHANGED
         fresh = resolve_call_credentials(integration, acting_user, db_session)
     if (
         not isinstance(fresh, ConnectionProblem)

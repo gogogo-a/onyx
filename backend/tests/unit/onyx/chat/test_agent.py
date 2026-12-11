@@ -1099,6 +1099,7 @@ def test_builtin_subagent_controls_do_not_shadow_configured_tools(custom: bool) 
         )
         if custom
         else MCPTool(
+            mcp_server_id=3,
             integration_id=42,
             integration_name="remote",
             namespace_description=None,

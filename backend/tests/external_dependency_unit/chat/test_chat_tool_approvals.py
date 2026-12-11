@@ -188,6 +188,7 @@ class ApprovalChat(BaseModel):
     def tool(self) -> MCPTool:
         """The server's tool as tool construction builds it for an ASK policy."""
         return MCPTool(
+            mcp_server_id=3,
             integration_id=self.integration_id,
             integration_name="approvals",
             namespace_description=None,

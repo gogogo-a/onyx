@@ -8,16 +8,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.orm import Session
 
+from onyx.agents.tools import ToolInvocation
 from onyx.db.enums import (
     ExternalAppType,
     IntegrationAuthMethod,
     IntegrationAuthMode,
     IntegrationConnectionStatus,
+    MCPTransport,
     PluginInstallationPolicy,
 )
 from onyx.db.integration import list_mcp_servers
 from onyx.db.integration_connection import get_connection_by_id
-from onyx.db.models import Integration, User
+from onyx.db.models import Integration, MCPServer, User
 from onyx.integrations.call_credentials import (
     mark_credential_rejected,
     mcp_oauth_provider,
@@ -32,10 +34,15 @@ from onyx.integrations.connection_models import (
 from onyx.integrations.connections import ConnectionProblem
 from onyx.integrations.github_auth import github_authorization_for
 from onyx.integrations.models import CallCredentials
+from onyx.llm.cancellation import CancellationSignal
+from onyx.llm.models import ToolResult
+from onyx.server.features.mcp.models import MCPCallResult
 from onyx.server.features.mcp.oauth import (
     IntegrationTokenStorage,
     MCPReauthenticationRequired,
 )
+from onyx.tools.models import ToolContext
+from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 from tests.external_dependency_unit.conftest import MakeTestUser
 from tests.external_dependency_unit.integration_helpers import (
     delete_integrations,
@@ -161,29 +168,68 @@ def test_a_call_that_resolves_again_reads_the_current_rows(
     assert deleted.code is ConnectionState.NOT_SET_UP
 
 
-def test_a_call_to_a_server_turned_off_or_moved_does_not_resolve(
-    db_session: Session, integration: Integration, make_test_user: MakeTestUser
+@pytest.mark.parametrize("change", ["off", "moved"])
+def test_a_tool_whose_server_turned_off_or_moved_sends_nothing(
+    db_session: Session,
+    integration: Integration,
+    make_test_user: MakeTestUser,
+    change: str,
 ) -> None:
-    user = make_test_user("server_changed")
+    """An API key tool sends its construction credential without resolving
+    it again; a server that is on at the same URL does not stand in for the
+    tool's own server."""
+    user = make_test_user(f"server_{change}")
     add_connection(
         db_session, integration, user.id, ConnectionSecret(fields={"api_key": "a"})
     )
-    call = _credentials(db_session, integration, user)
     (server,) = list_mcp_servers(integration.id, db_session)
-
-    on = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
-    server.enabled = False
+    db_session.add(
+        MCPServer(
+            integration_id=integration.id,
+            owner="admin@example.com",
+            name=f"sibling-{change}",
+            server_url=SERVER_URL,
+            transport=MCPTransport.STREAMABLE_HTTP,
+        )
+    )
     db_session.commit()
-    off = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
-    server.enabled = True
-    server.server_url = "https://mcp.example.com/other"
-    db_session.commit()
-    moved = resolve_fresh_call_credentials(call, user.id, mcp_server_url=SERVER_URL)
+    tool = MCPTool(
+        integration_id=integration.id,
+        integration_name=integration.name,
+        namespace_description=None,
+        server_url=SERVER_URL,
+        transport=MCPTransport.STREAMABLE_HTTP,
+        action_key="hello",
+        tool_name="hello",
+        tool_description="hello",
+        tool_definition={},
+        acting_user_id=user.id,
+        credentials=_credentials(db_session, integration, user),
+        mcp_server_id=server.id,
+    )
+    invocation = ToolInvocation(
+        call_id="call",
+        arguments={},
+        cancellation=CancellationSignal(),
+        update=lambda _: None,
+    )
 
-    assert not isinstance(on, ConnectionProblem)
-    assert isinstance(off, ConnectionProblem)
-    assert off.code is ConnectionState.NOT_SET_UP
-    assert isinstance(moved, ConnectionProblem)
+    with patch(
+        "onyx.tools.tool_implementations.mcp.mcp_tool.call_mcp_tool",
+        return_value=MCPCallResult(content=[], is_error=False),
+    ) as send:
+        first = tool.run(invocation, ToolContext())
+        if change == "off":
+            server.enabled = False
+        else:
+            server.server_url = "https://mcp.example.com/other"
+        db_session.commit()
+        second = tool.run(invocation, ToolContext())
+
+    assert isinstance(first, ToolResult) and not first.is_error
+    assert send.call_count == 1
+    assert isinstance(second, ToolResult) and second.is_error
+    assert "settings changed during this chat" in second.text
 
 
 def test_a_call_after_an_admin_turns_the_integration_off_does_not_resolve(

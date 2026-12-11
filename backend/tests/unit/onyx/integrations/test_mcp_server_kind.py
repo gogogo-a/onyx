@@ -218,14 +218,14 @@ def test_a_tool_listing_that_needs_more_scope_says_so(
     mark.assert_not_called()
 
 
-@pytest.mark.parametrize("other_accepts", [True, False])
-def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
+@pytest.mark.parametrize("other", ["accepts", "times_out", "refuses"])
+def test_a_shared_credential_is_rejected_only_when_every_server_refuses_it(
     monkeypatch: pytest.MonkeyPatch,
     integration: Integration,
     server: MCPServer,
-    other_accepts: bool,
+    other: str,
 ) -> None:
-    other = MCPServer(
+    other_server = MCPServer(
         id=4,
         integration_id=7,
         enabled=True,
@@ -236,7 +236,7 @@ def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
         sends_chat_file_ids=False,
     )
     monkeypatch.setattr(
-        integration_catalog, "list_mcp_servers", lambda *_args: [server, other]
+        integration_catalog, "list_mcp_servers", lambda *_args: [server, other_server]
     )
     credentials = CallCredentials(
         integration_id=integration.id,
@@ -251,10 +251,12 @@ def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
     monkeypatch.setattr(mcp_kind, "mcp_oauth_server", lambda *_a, **_k: None)
 
     def discover(url: str, *_args: Any, **_kwargs: Any) -> MCPToolListing:
-        if url == other.server_url and other_accepts:
+        if url == other_server.server_url and other == "accepts":
             return MCPToolListing(
                 tools=[MCPLibTool(name="list", input_schema={})], instructions=None
             )
+        if url == other_server.server_url and other == "times_out":
+            raise httpx2.ReadTimeout("timeout")
         raise httpx2.HTTPStatusError(
             "unauthorized",
             request=httpx2.Request("POST", url),
@@ -265,14 +267,18 @@ def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
     mark = MagicMock()
     monkeypatch.setattr(mcp_kind, "mark_credential_rejected", mark)
 
-    if other_accepts:
+    if other == "accepts":
         listing = mcp_kind.fetch_mcp_actions(integration, None, DB)
         assert listing.failed_server_ids == [server.id]
-        mark.assert_not_called()
     else:
-        with pytest.raises(OnyxError):
+        # The error of the first server, which refused the credential.
+        with pytest.raises(OnyxError, match="refused the credential") as error:
             mcp_kind.fetch_mcp_actions(integration, None, DB)
+        assert error.value.error_code is OnyxErrorCode.CREDENTIAL_INVALID
+    if other == "refuses":
         mark.assert_called_with(credentials, rejected_token_fingerprint=None)
+    else:
+        mark.assert_not_called()
 
 
 def test_match_tools_call_names_the_action_of_the_server_that_is_on(
@@ -303,6 +309,37 @@ def test_match_tools_call_names_the_action_of_the_server_that_is_on(
 
     assert matched is not None
     assert [m.action_key for m in matched.actions] == ["search"]
+
+
+def test_match_tools_call_to_a_server_no_longer_on_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+    integration: Integration,
+) -> None:
+    """A cached target can outlive its server. It still claims the request
+    and blocks it, so no broader integration on the host takes it."""
+    off = MCPServer(
+        id=2,
+        integration_id=7,
+        enabled=False,
+        name="off",
+        server_url=SERVER_URL,
+        auth_type=MCPAuthenticationType.NONE,
+        transport=None,
+        sends_chat_file_ids=False,
+        product_key="gmail",
+    )
+    monkeypatch.setattr(integration_catalog, "list_mcp_servers", lambda *_args: [off])
+    _actions(monkeypatch, [])
+
+    matched = McpServerKindHandler().match_request(
+        integration, TARGET, _request(_rpc("tools/call", name="search")), DB
+    )
+
+    assert matched is not None
+    assert [(m.action_key, m.default_policy) for m in matched.actions] == [
+        (MCP_UNCLASSIFIABLE_ACTION_TYPE, IntegrationActionPolicyValue.BLOCKED)
+    ]
+    assert matched.path_prefix_length > 0
 
 
 def test_match_tools_call_uses_action_defaults(
@@ -521,10 +558,16 @@ def test_build_chat_tools_sends_chat_file_ids_in_meta(
     ]
     (tool,) = McpServerKindHandler().build_chat_tools(integration, actions, ctx, DB)
 
-    with patch(
-        "onyx.tools.tool_implementations.mcp.mcp_tool.call_mcp_tool",
-        return_value=CallToolResult(content=[]),
-    ) as call:
+    with (
+        patch(
+            "onyx.tools.tool_implementations.mcp.mcp_tool.call_mcp_tool",
+            return_value=CallToolResult(content=[]),
+        ) as call,
+        patch(
+            "onyx.tools.tool_implementations.mcp.mcp_tool.mcp_server_problem",
+            return_value=None,
+        ) as check,
+    ):
         tool.run(
             ToolInvocation(
                 call_id="call",
@@ -546,3 +589,4 @@ def test_build_chat_tools_sends_chat_file_ids_in_meta(
         else None
     )
     assert call.call_args.kwargs["meta"] == expected
+    check.assert_called_once_with(3, SERVER_URL)

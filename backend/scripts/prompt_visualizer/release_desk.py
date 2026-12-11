@@ -46,6 +46,7 @@ def sample_release_desk() -> ReleaseDesk:
     )
     tools = tuple(
         MCPTool(
+            mcp_server_id=0,
             integration_id=INTEGRATION_ID,
             integration_name=SERVER_NAME,
             namespace_description=SERVER_DESCRIPTION,
