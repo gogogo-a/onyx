@@ -30,9 +30,9 @@ from onyx.integrations.connections import (
     literal_headers,
     render_headers,
 )
+from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.integrations.kinds.base import IntegrationKindHandler
 from onyx.integrations.kinds.models import ChatToolContext
-from onyx.integrations.mcp_apps import load_mcp_server_config
 from onyx.integrations.models import (
     IntegrationActionSpec,
     MatchedIntegrationAction,

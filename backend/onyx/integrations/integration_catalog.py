@@ -1,10 +1,11 @@
-"""The catalog of MCP apps: the vendor MCP servers that an admin can add in a
-few clicks. It holds only what no server publishes: the products and their
-default URLs, the setup steps of the vendor's console, and which products
-Onyx's own client serves. The servers publish their sign-in: Onyx discovers
-the OAuth endpoints, the client registration and the scopes at sign-in.
+"""The Onyx integration catalog: suggested vendor MCP servers that an admin
+can set up in a few clicks, as many times as the organization needs. It holds
+only what no server publishes: the products and their default URLs, the setup
+steps of the vendor's console, and which products Onyx's own client serves.
+The servers publish their sign-in: Onyx discovers the OAuth endpoints, the
+client registration and the scopes at sign-in.
 
-The catalog is a data file, ``mcp_app_catalog.json``, next to this module."""
+The catalog is a data file, ``integration_catalog.json``, next to this module."""
 
 import json
 from collections.abc import Sequence
@@ -15,14 +16,14 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.orm import Session
 
 from onyx.configs.app_configs import (
-    MCP_APP_GITHUB_CLIENT_ID,
-    MCP_APP_GITHUB_CLIENT_SECRET,
-    MCP_APP_GOOGLE_CLIENT_ID,
-    MCP_APP_GOOGLE_CLIENT_SECRET,
-    MCP_APP_HUBSPOT_CLIENT_ID,
-    MCP_APP_HUBSPOT_CLIENT_SECRET,
-    MCP_APP_SLACK_CLIENT_ID,
-    MCP_APP_SLACK_CLIENT_SECRET,
+    ONYX_OAUTH_GITHUB_CLIENT_ID,
+    ONYX_OAUTH_GITHUB_CLIENT_SECRET,
+    ONYX_OAUTH_GOOGLE_CLIENT_ID,
+    ONYX_OAUTH_GOOGLE_CLIENT_SECRET,
+    ONYX_OAUTH_HUBSPOT_CLIENT_ID,
+    ONYX_OAUTH_HUBSPOT_CLIENT_SECRET,
+    ONYX_OAUTH_SLACK_CLIENT_ID,
+    ONYX_OAUTH_SLACK_CLIENT_SECRET,
 )
 from onyx.db.integration import list_mcp_servers
 from onyx.db.models import Integration, MCPServer
@@ -30,26 +31,26 @@ from onyx.integrations.models import MCP_PRODUCT_SEPARATOR, McpEndpoint, McpServ
 from shared_configs.configs import MULTI_TENANT
 
 
-class McpAppSetupStep(BaseModel):
+class CatalogSetupStep(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     text: str
     url: str | None = None
 
 
-class McpAppSetup(BaseModel):
+class CatalogSetup(BaseModel):
     """What an admin does in the vendor's console before the first sign-in."""
 
     model_config = ConfigDict(frozen=True)
 
     console_url: str | None = None
-    steps: tuple[McpAppSetupStep, ...] = ()
+    steps: tuple[CatalogSetupStep, ...] = ()
     apis_to_enable: tuple[str, ...] = ()
     enable_command: str | None = None
 
 
-class McpAppProduct(BaseModel):
-    """One MCP server of an app."""
+class CatalogProduct(BaseModel):
+    """One MCP server of a catalog entry."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -69,7 +70,7 @@ class McpAppProduct(BaseModel):
         return key
 
 
-class McpApp(BaseModel):
+class CatalogIntegration(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     key: str
@@ -81,77 +82,77 @@ class McpApp(BaseModel):
     # signs in only there, so its secret never goes to another server.
     authorization_server: str | None = None
     # The scopes that Onyx's own client is approved for. None: Onyx's client
-    # does not serve the app.
+    # does not serve this catalog entry.
     onyx_client_scopes: tuple[str, ...] | None = None
     # The vendor gives no automatic client registration, so the admin
     # creates a client in the vendor's console and enters it.
     needs_oauth_client: bool
-    setup: McpAppSetup = McpAppSetup()
-    products: tuple[McpAppProduct, ...]
+    setup: CatalogSetup = CatalogSetup()
+    products: tuple[CatalogProduct, ...]
 
     @field_validator("products")
     @classmethod
     def _unique_products(
-        cls, products: tuple[McpAppProduct, ...]
-    ) -> tuple[McpAppProduct, ...]:
+        cls, products: tuple[CatalogProduct, ...]
+    ) -> tuple[CatalogProduct, ...]:
         keys = [product.key for product in products]
         if not keys or len(keys) != len(set(keys)):
-            raise ValueError("An app needs products with unique keys")
+            raise ValueError("A catalog entry needs products with unique keys")
         return products
 
-    def product(self, key: str | None) -> McpAppProduct | None:
+    def product(self, key: str | None) -> CatalogProduct | None:
         return next((product for product in self.products if product.key == key), None)
 
 
-class McpAppCatalog(BaseModel):
-    apps: tuple[McpApp, ...]
+class IntegrationCatalog(BaseModel):
+    integrations: tuple[CatalogIntegration, ...]
 
 
-MCP_APPS: dict[str, McpApp] = {
-    app.key: app
-    for app in McpAppCatalog.model_validate(
-        json.loads((Path(__file__).parent / "mcp_app_catalog.json").read_text())
-    ).apps
+CATALOG: dict[str, CatalogIntegration] = {
+    entry.key: entry
+    for entry in IntegrationCatalog.model_validate(
+        json.loads((Path(__file__).parent / "integration_catalog.json").read_text())
+    ).integrations
 }
 
 _ONYX_CLIENTS: dict[str, tuple[str, str]] = {
-    "google": (MCP_APP_GOOGLE_CLIENT_ID, MCP_APP_GOOGLE_CLIENT_SECRET),
-    "slack": (MCP_APP_SLACK_CLIENT_ID, MCP_APP_SLACK_CLIENT_SECRET),
-    "github": (MCP_APP_GITHUB_CLIENT_ID, MCP_APP_GITHUB_CLIENT_SECRET),
-    "hubspot": (MCP_APP_HUBSPOT_CLIENT_ID, MCP_APP_HUBSPOT_CLIENT_SECRET),
+    "google": (ONYX_OAUTH_GOOGLE_CLIENT_ID, ONYX_OAUTH_GOOGLE_CLIENT_SECRET),
+    "slack": (ONYX_OAUTH_SLACK_CLIENT_ID, ONYX_OAUTH_SLACK_CLIENT_SECRET),
+    "github": (ONYX_OAUTH_GITHUB_CLIENT_ID, ONYX_OAUTH_GITHUB_CLIENT_SECRET),
+    "hubspot": (ONYX_OAUTH_HUBSPOT_CLIENT_ID, ONYX_OAUTH_HUBSPOT_CLIENT_SECRET),
 }
 
 
-def onyx_client(app: McpApp) -> tuple[str, str] | None:
-    """Onyx's own client ID and secret for the app's vendor. Only cloud has
-    one, only when the deployment sets it, and only for an app with an
-    approved scope list and a known authorization server."""
-    client_id, client_secret = _ONYX_CLIENTS.get(app.vendor, ("", ""))
+def onyx_client(entry: CatalogIntegration) -> tuple[str, str] | None:
+    """Onyx's own client ID and secret for the vendor of the catalog entry.
+    Only cloud has one, only when the deployment sets it, and only for an
+    entry with an approved scope list and a known authorization server."""
+    client_id, client_secret = _ONYX_CLIENTS.get(entry.vendor, ("", ""))
     if (
         not MULTI_TENANT
         or not client_id
         or not client_secret
-        or app.onyx_client_scopes is None
-        or app.authorization_server is None
+        or entry.onyx_client_scopes is None
+        or entry.authorization_server is None
     ):
         return None
     return client_id, client_secret
 
 
-def uses_onyx_client(app: McpApp, stored_client_id: str | None) -> bool:
-    """An integration of the app that stores no client of its own signs in
-    with Onyx's client, when this deployment has one. Onyx never stores its
-    client in a tenant."""
-    return stored_client_id is None and onyx_client(app) is not None
+def uses_onyx_client(entry: CatalogIntegration, stored_client_id: str | None) -> bool:
+    """An integration from the catalog entry that stores no client of its own
+    signs in with Onyx's client, when this deployment has one. Onyx never
+    stores its client in a tenant."""
+    return stored_client_id is None and onyx_client(entry) is not None
 
 
-def product_allowed(product: McpAppProduct, onyx: bool) -> bool:
+def product_allowed(product: CatalogProduct, onyx: bool) -> bool:
     """Whether the product can be on: with Onyx's own client, only a product
     that it serves."""
     return not onyx or product.onyx_client
 
 
-def on_catalog_host(product: McpAppProduct | None, url: str) -> bool:
+def on_catalog_host(product: CatalogProduct | None, url: str) -> bool:
     """Whether ``url`` has the scheme and host of the catalog product. Onyx's
     own client signs in only there, so its tokens never go over plain HTTP
     or to another host."""
@@ -161,13 +162,21 @@ def on_catalog_host(product: McpAppProduct | None, url: str) -> bool:
     return (parsed.scheme, parsed.hostname) == (catalog.scheme, catalog.hostname)
 
 
-def on_catalog_hosts(app: McpApp, servers: Sequence[MCPServer]) -> bool:
-    """Whether each server of the app is a catalog product at the catalog's
+def on_catalog_hosts(entry: CatalogIntegration, servers: Sequence[MCPServer]) -> bool:
+    """Whether each server is a product of the catalog entry at the catalog's
     host. Onyx's own client serves an integration only then."""
     return all(
-        on_catalog_host(app.product(server.product_key), server.server_url)
+        on_catalog_host(entry.product(server.product_key), server.server_url)
         for server in servers
     )
+
+
+def catalog_entry_of(integration: Integration) -> CatalogIntegration | None:
+    """The catalog entry that the integration was set up from, if the catalog
+    still has it."""
+    if integration.catalog_key is None:
+        return None
+    return CATALOG.get(integration.catalog_key)
 
 
 def mcp_server_config(servers: Sequence[MCPServer]) -> McpServerConfig:

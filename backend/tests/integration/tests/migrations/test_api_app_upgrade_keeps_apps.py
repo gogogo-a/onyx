@@ -89,7 +89,7 @@ def _spec(title: str) -> dict[str, Any]:
 SNAPSHOT_TABLES: dict[str, tuple[str, list[str]]] = {
     "integration": (
         "id",
-        ["api_app_id", "extra_server_urls", "mcp_server_id", "enabled", "mcp_app"],
+        ["api_app_id", "extra_server_urls", "mcp_server_id", "enabled", "catalog_key"],
     ),
     "integration_connection": ("id", []),
     "integration_oauth_client": ("integration_id", []),

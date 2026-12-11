@@ -1,4 +1,4 @@
-"""A mock MCP vendor for MCP app tests. One process serves:
+"""A mock MCP vendor for catalog integration tests. One process serves:
 
 - an OAuth authorization server with one pre-registered client and no
   dynamic client registration: RFC 8414 metadata, `/authorize`, `/token`

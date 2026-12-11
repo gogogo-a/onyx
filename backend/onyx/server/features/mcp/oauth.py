@@ -64,7 +64,11 @@ from onyx.integrations.connection_models import (
     read_connection_secret,
     read_oauth_client,
 )
-from onyx.integrations.mcp_apps import MCP_APPS, on_catalog_hosts, onyx_client
+from onyx.integrations.integration_catalog import (
+    catalog_entry_of,
+    on_catalog_hosts,
+    onyx_client,
+)
 from onyx.integrations.models import McpEndpoint
 from onyx.oauth.authorization_attempt import generate_authorization_state
 from onyx.oauth.protocol import ensure_offline_access_auth_params
@@ -892,27 +896,23 @@ class IntegrationTokenStorage(TokenStorage):
         self._oauth_context = context
 
     def _credentials(self, db_session: Session) -> OAuthClientCredentials:
-        """The stored client, or Onyx's own client for an MCP app that stores
-        none. Onyx's client comes from the deployment at each use."""
+        """The stored client, or Onyx's own client for a catalog integration
+        that stores none. Onyx's client comes from the deployment at each use."""
         oauth_client = get_oauth_client(db_session, self.integration_id)
         if oauth_client is None:
             return OAuthClientCredentials()
         credentials = read_oauth_client(oauth_client)
         integration = get_integration_by_id(self.integration_id, db_session)
-        app = (
-            MCP_APPS.get(integration.mcp_app)
-            if integration is not None and integration.mcp_app is not None
-            else None
-        )
-        onyx = onyx_client(app) if app is not None else None
+        entry = catalog_entry_of(integration) if integration is not None else None
+        onyx = onyx_client(entry) if entry is not None else None
         if (
-            app is None
+            entry is None
             or onyx is None
             or credentials.client_id is not None
             # Onyx's client goes only to the catalog's products at their
             # hosts, also when a row changed since its last check.
             or not on_catalog_hosts(
-                app,
+                entry,
                 [
                     server
                     for server in list_mcp_servers(self.integration_id, db_session)

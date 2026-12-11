@@ -26,7 +26,7 @@ from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.external_apps.matching.request import ProxiedRequest
 from onyx.file_store.models import SessionFile, SessionFileSource
-from onyx.integrations import mcp_apps
+from onyx.integrations import integration_catalog
 from onyx.integrations.call_credentials import CallCredentials
 from onyx.integrations.kinds import mcp_server as mcp_kind
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
@@ -78,7 +78,9 @@ def server(monkeypatch: pytest.MonkeyPatch) -> MCPServer:
         oauth_token_endpoint=None,
         sends_chat_file_ids=False,
     )
-    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [server])
+    monkeypatch.setattr(
+        integration_catalog, "list_mcp_servers", lambda *_args: [server]
+    )
     return server
 
 
@@ -233,7 +235,9 @@ def test_a_shared_credential_is_rejected_only_when_no_server_accepts_it(
         transport=None,
         sends_chat_file_ids=False,
     )
-    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [server, other])
+    monkeypatch.setattr(
+        integration_catalog, "list_mcp_servers", lambda *_args: [server, other]
+    )
     credentials = CallCredentials(
         integration_id=integration.id,
         auth_method=IntegrationAuthMethod.API_KEY,
@@ -288,7 +292,9 @@ def test_match_tools_call_names_the_action_of_the_server_that_is_on(
         sends_chat_file_ids=False,
         product_key="gmail",
     )
-    monkeypatch.setattr(mcp_apps, "list_mcp_servers", lambda *_args: [off, server])
+    monkeypatch.setattr(
+        integration_catalog, "list_mcp_servers", lambda *_args: [off, server]
+    )
     _actions(monkeypatch, [])
 
     matched = McpServerKindHandler().match_request(

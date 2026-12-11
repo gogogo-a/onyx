@@ -1,5 +1,5 @@
-"""MCP apps from the catalog: one integration with one MCP server for each
-product, one sign-in for all of them, and the scopes that the servers publish.
+"""Integrations from the Onyx catalog: one integration with one MCP server for
+each product, one sign-in for all of them, and the scopes that the servers publish.
 The servers are the mock vendor in tests/integration/mock_services."""
 
 import asyncio
@@ -40,25 +40,21 @@ from onyx.db.models import (
     IntegrationActionPolicy,
     User,
 )
-from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
-from onyx.integrations import mcp_apps
-from onyx.integrations.access import (
-    set_availability__no_commit,
-    set_member_on__no_commit,
-)
+from onyx.integrations import integration_catalog
+from onyx.integrations.access import set_member_on__no_commit
 from onyx.integrations.call_credentials import resolve_call_credentials
 from onyx.integrations.connections import ConnectionProblem
+from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.integrations.kinds.mcp_server import McpServerKindHandler
 from onyx.integrations.kinds.models import ChatToolContext
-from onyx.integrations.mcp_apps import load_mcp_server_config
 from onyx.integrations.oauth import complete_integration_oauth, start_integration_oauth
 from onyx.integrations.service import (
     admin_detail,
+    catalog_views,
     create_integration__no_commit,
     list_admin_integrations,
     load_unloaded_mcp_actions,
-    mcp_app_views,
     member_view,
     refresh_actions__no_commit,
     update_integration__no_commit,
@@ -66,14 +62,12 @@ from onyx.integrations.service import (
 from onyx.llm.cancellation import CancellationSignal
 from onyx.llm.models import ToolResult
 from onyx.server.features.integrations.models import (
+    CatalogIntegrationView,
+    CatalogProductInput,
     IntegrationAvailability,
-    IntegrationAvailabilityUpdate,
     IntegrationCreate,
-    IntegrationGroupSettingChange,
     IntegrationStateReason,
     IntegrationUpdate,
-    McpAppProductInput,
-    McpAppView,
     McpServerConfigInput,
     McpServerConfigView,
     MemberIntegrationState,
@@ -84,7 +78,6 @@ from onyx.server.security.models import SSRFProtectionLevel
 from onyx.tools.models import ToolContext
 from onyx.tools.tool_implementations.mcp.mcp_tool import MCPTool
 from tests.external_dependency_unit.conftest import MakeTestUser
-from tests.external_dependency_unit.craft.db_helpers import make_group
 from tests.external_dependency_unit.integration_helpers import delete_integrations
 
 MOCK_VENDOR_SCRIPT = (
@@ -141,22 +134,24 @@ def _loopback_allowed() -> Generator[None, None, None]:
 
 @pytest.fixture
 def admin(make_test_user: MakeTestUser) -> User:
-    return make_test_user("mcp-app-admin", is_admin=True)
+    return make_test_user("catalog-admin", is_admin=True)
 
 
 def _status(vendor: str) -> dict:
     return httpx.get(f"{vendor}/test/status").json()
 
 
-def _products(vendor: str, **enabled: bool) -> list[McpAppProductInput]:
+def _products(vendor: str, **enabled: bool) -> list[CatalogProductInput]:
     """Gmail on the mock's mail server and Drive on its files server; each
     other product off unless named."""
     return [
-        McpAppProductInput(key="gmail", url=f"{vendor}/mail/mcp"),
-        McpAppProductInput(key="drive", url=f"{vendor}/files/mcp"),
+        CatalogProductInput(key="gmail", url=f"{vendor}/mail/mcp"),
+        CatalogProductInput(key="drive", url=f"{vendor}/files/mcp"),
         *(
-            McpAppProductInput(key=product.key, enabled=enabled.get(product.key, False))
-            for product in mcp_apps.MCP_APPS[GOOGLE].products
+            CatalogProductInput(
+                key=product.key, enabled=enabled.get(product.key, False)
+            )
+            for product in integration_catalog.CATALOG[GOOGLE].products
             if product.key not in ("gmail", "drive")
         ),
     ]
@@ -165,7 +160,7 @@ def _products(vendor: str, **enabled: bool) -> list[McpAppProductInput]:
 def _create(
     db_session: Session,
     admin: User,
-    products: list[McpAppProductInput] | None,
+    products: list[CatalogProductInput] | None,
     oauth_client: OAuthClientInput | None = MOCK_CLIENT,
     *,
     policy: IntegrationAvailability | None = None,
@@ -178,7 +173,7 @@ def _create(
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
             auth_method=IntegrationAuthMethod.OAUTH2,
             oauth_client=oauth_client,
-            config=McpServerConfigInput(mcp_app=GOOGLE, products=products),
+            config=McpServerConfigInput(catalog_key=GOOGLE, products=products),
         ),
         db_session,
     )
@@ -191,13 +186,13 @@ def _set_products(
     db_session: Session,
     admin: User,
     integration: Integration,
-    *products: McpAppProductInput,
+    *products: CatalogProductInput,
 ) -> None:
     update_integration__no_commit(
         admin,
         integration.id,
         IntegrationUpdate(
-            config=McpServerConfigInput(mcp_app=GOOGLE, products=list(products))
+            config=McpServerConfigInput(catalog_key=GOOGLE, products=list(products))
         ),
         db_session,
     )
@@ -206,15 +201,17 @@ def _set_products(
 
 def _onyx_google(monkeypatch: pytest.MonkeyPatch, vendor: str) -> None:
     """Cloud, with Onyx's own Google client: the mock's client. The catalog's
-    Google app lives on the mock: Gmail on its mail server, Drive (which
+    Google entry lives on the mock: Gmail on its mail server, Drive (which
     needs a scope that Onyx's client is not approved for) on its files
     server, and the mock is its authorization server."""
-    monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
-    monkeypatch.setitem(mcp_apps._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET))
-    google = mcp_apps.MCP_APPS[GOOGLE]
+    monkeypatch.setattr(integration_catalog, "MULTI_TENANT", True)
+    monkeypatch.setitem(
+        integration_catalog._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET)
+    )
+    google = integration_catalog.CATALOG[GOOGLE]
     urls = {"gmail": f"{vendor}/mail/mcp", "drive": f"{vendor}/files/mcp"}
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
         google.model_copy(
             update={
@@ -299,11 +296,9 @@ def _connection_status(
 
 
 def test_catalog_marks_what_onyx_client_cannot_serve(
-    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
+    admin: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (own,) = [
-        v for v in mcp_app_views(admin, db_session, for_admin=True) if v.key == GOOGLE
-    ]
+    own = _catalog_view(admin, GOOGLE)
     assert [p.key for p in own.products] == [
         "gmail",
         "drive",
@@ -317,11 +312,11 @@ def test_catalog_marks_what_onyx_client_cannot_serve(
     assert all(p.allowed for p in own.products) and not own.onyx_client_available
     assert own.redirect_uri.endswith("/mcp/oauth/callback")
 
-    monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
-    monkeypatch.setitem(mcp_apps._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET))
-    (cloud,) = [
-        v for v in mcp_app_views(admin, db_session, for_admin=True) if v.key == GOOGLE
-    ]
+    monkeypatch.setattr(integration_catalog, "MULTI_TENANT", True)
+    monkeypatch.setitem(
+        integration_catalog._ONYX_CLIENTS, "google", (CLIENT_ID, CLIENT_SECRET)
+    )
+    cloud = _catalog_view(admin, GOOGLE)
     assert cloud.onyx_client_available
     assert {p.key for p in cloud.products if p.allowed} == {
         "calendar",
@@ -335,17 +330,17 @@ def test_catalog_marks_what_onyx_client_cannot_serve(
     }
 
 
-def test_cloud_without_an_onyx_client_shows_each_app_as_self_hosted(
+def test_cloud_without_an_onyx_client_shows_each_entry_as_self_hosted(
     db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_apps, "_ONYX_CLIENTS", {})
-    self_hosted = mcp_app_views(admin, db_session, for_admin=True)
-    monkeypatch.setattr(mcp_apps, "MULTI_TENANT", True)
+    monkeypatch.setattr(integration_catalog, "_ONYX_CLIENTS", {})
+    self_hosted = catalog_views(admin)
+    monkeypatch.setattr(integration_catalog, "MULTI_TENANT", True)
 
-    cloud = mcp_app_views(admin, db_session, for_admin=True)
+    cloud = catalog_views(admin)
     assert cloud == self_hosted
-    assert not any(app.onyx_client_available for app in cloud)
-    assert all(product.allowed for app in cloud for product in app.products)
+    assert not any(entry.onyx_client_available for entry in cloud)
+    assert all(product.allowed for entry in cloud for product in entry.products)
     integration = _create(
         db_session,
         admin,
@@ -366,33 +361,30 @@ def test_cloud_without_an_onyx_client_shows_each_app_as_self_hosted(
     assert view.setup_reason is IntegrationStateReason.MISSING_CLIENT
 
 
-def test_create_from_a_preset_adds_one_server_for_each_product(
+def test_create_from_the_catalog_adds_one_server_for_each_product(
     db_session: Session, admin: User
 ) -> None:
     integration = _create(db_session, admin, None)
 
-    assert integration.mcp_app == GOOGLE
+    assert integration.catalog_key == GOOGLE
     servers = list_mcp_servers(integration.id, db_session)
-    catalog = mcp_apps.MCP_APPS[GOOGLE].products
+    catalog = integration_catalog.CATALOG[GOOGLE].products
     assert [(s.product_key, s.server_url, s.enabled, s.name) for s in servers] == [
         (product.key, product.url, True, product.name) for product in catalog
     ]
-    config = admin_detail(admin, integration, db_session).config
+    detail = admin_detail(admin, integration, db_session)
+    config = detail.config
     assert isinstance(config, McpServerConfigView)
-    assert config.mcp_app == GOOGLE and config.server_url == catalog[0].url
+    assert config.catalog_key == GOOGLE and config.server_url == catalog[0].url
     assert all(product.allowed for product in config.products)
-    assert [
-        view.key
-        for view in mcp_app_views(admin, db_session, for_admin=True)
-        if view.integration_id == integration.id
-    ] == [GOOGLE]
+    assert detail.catalog_key == GOOGLE
 
 
 def test_each_catalog_product_prefixes_its_action_keys(
     db_session: Session, make_test_user: MakeTestUser
 ) -> None:
-    admin = make_test_user("mcp-app-single", is_admin=True)
-    integration = _add_app(db_session, admin, "linear")
+    admin = make_test_user("catalog-single", is_admin=True)
+    integration = _add_from_catalog(db_session, admin, "linear")
     try:
         (server,) = list_mcp_servers(integration.id, db_session)
         assert server.product_key == "linear"
@@ -402,9 +394,9 @@ def test_each_catalog_product_prefixes_its_action_keys(
         delete_integrations(db_session, [integration.id])
 
 
-def test_a_preset_and_a_server_url_together_are_refused() -> None:
+def test_a_catalog_key_and_a_server_url_together_are_refused() -> None:
     with pytest.raises(ValidationError):
-        McpServerConfigInput(mcp_app=GOOGLE, server_url="https://example.com/mcp")
+        McpServerConfigInput(catalog_key=GOOGLE, server_url="https://example.com/mcp")
 
 
 def test_rename_keeps_the_product_names(db_session: Session, admin: User) -> None:
@@ -428,7 +420,7 @@ def test_a_catalog_product_has_no_server_until_it_comes_on(
     db_session.delete(chat)
     db_session.commit()
 
-    _set_products(db_session, admin, integration, McpAppProductInput(key="gmail"))
+    _set_products(db_session, admin, integration, CatalogProductInput(key="gmail"))
 
     assert "chat" not in {
         s.product_key for s in list_mcp_servers(integration.id, db_session)
@@ -437,7 +429,7 @@ def test_a_catalog_product_has_no_server_until_it_comes_on(
     assert isinstance(config, McpServerConfigView)
     assert {p.key: p.enabled for p in config.products}["chat"] is False
 
-    _set_products(db_session, admin, integration, McpAppProductInput(key="chat"))
+    _set_products(db_session, admin, integration, CatalogProductInput(key="chat"))
     chat = next(
         s
         for s in list_mcp_servers(integration.id, db_session)
@@ -450,9 +442,9 @@ def test_a_product_that_the_catalog_dropped_stays_for_the_admin(
     db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     integration = _create(db_session, admin, None)
-    google = mcp_apps.MCP_APPS[GOOGLE]
+    google = integration_catalog.CATALOG[GOOGLE]
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
         google.model_copy(
             update={"products": tuple(p for p in google.products if p.key != "chat")}
@@ -467,14 +459,14 @@ def test_a_product_that_the_catalog_dropped_stays_for_the_admin(
         IntegrationStateReason.REMOVED_FROM_CATALOG,
     )
     _set_products(
-        db_session, admin, integration, McpAppProductInput(key="chat", enabled=False)
+        db_session, admin, integration, CatalogProductInput(key="chat", enabled=False)
     )
     config = admin_detail(admin, integration, db_session).config
     assert isinstance(config, McpServerConfigView)
     assert {p.key: p.enabled for p in config.products}["chat"] is False
 
 
-def test_an_app_that_needs_a_client_and_has_none_needs_setup(
+def test_a_catalog_integration_that_needs_a_client_and_has_none_needs_setup(
     db_session: Session, admin: User
 ) -> None:
     integration = _create(
@@ -501,7 +493,7 @@ def test_an_app_that_needs_a_client_and_has_none_needs_setup(
         start_integration_oauth(integration, admin, db_session)
 
 
-def test_a_product_url_edit_of_an_app_keeps_the_connections(
+def test_a_product_url_edit_of_a_catalog_integration_keeps_the_connections(
     db_session: Session, admin: User, vendor: str
 ) -> None:
     integration = _create(db_session, admin, _products(vendor))
@@ -511,7 +503,7 @@ def test_a_product_url_edit_of_an_app_keeps_the_connections(
         db_session,
         admin,
         integration,
-        McpAppProductInput(key="drive", url=f"{vendor}/files/mcp/"),
+        CatalogProductInput(key="drive", url=f"{vendor}/files/mcp/"),
     )
 
     assert (
@@ -569,7 +561,7 @@ def test_turning_a_product_off_keeps_the_connection_and_drops_its_tools(
     _sign_in(db_session, vendor, integration, admin)
 
     _set_products(
-        db_session, admin, integration, McpAppProductInput(key="drive", enabled=False)
+        db_session, admin, integration, CatalogProductInput(key="drive", enabled=False)
     )
 
     assert (
@@ -587,7 +579,7 @@ def test_a_product_that_comes_on_gets_its_scope_through_one_reconnect(
     db_session: Session, admin: User, vendor: str
 ) -> None:
     products = _products(vendor)
-    products[1] = McpAppProductInput(
+    products[1] = CatalogProductInput(
         key="drive", url=f"{vendor}/files/mcp", enabled=False
     )
     integration = _create(db_session, admin, products)
@@ -598,7 +590,7 @@ def test_a_product_that_comes_on_gets_its_scope_through_one_reconnect(
         db_session,
         admin,
         integration,
-        McpAppProductInput(key="drive", url=f"{vendor}/files/mcp"),
+        CatalogProductInput(key="drive", url=f"{vendor}/files/mcp"),
     )
 
     assert (
@@ -651,10 +643,10 @@ def test_a_product_that_comes_on_loads_the_tools_it_can_with_no_sign_in(
     db_session: Session, admin: User, vendor: str
 ) -> None:
     products = _products(vendor)
-    products[0] = McpAppProductInput(
+    products[0] = CatalogProductInput(
         key="gmail", url=f"{vendor}/mail/mcp", enabled=False
     )
-    products[1] = McpAppProductInput(
+    products[1] = CatalogProductInput(
         key="drive", url=f"{vendor}/files/mcp", enabled=False
     )
     integration = _create(db_session, admin, products)
@@ -663,8 +655,8 @@ def test_a_product_that_comes_on_loads_the_tools_it_can_with_no_sign_in(
         db_session,
         admin,
         integration,
-        McpAppProductInput(key="gmail", url=f"{vendor}/mail/mcp"),
-        McpAppProductInput(key="drive", url=f"{vendor}/files/mcp"),
+        CatalogProductInput(key="gmail", url=f"{vendor}/mail/mcp"),
+        CatalogProductInput(key="drive", url=f"{vendor}/files/mcp"),
     )
 
     keys = {a.key for a in list_integration_actions(integration.id, db_session)}
@@ -691,14 +683,14 @@ def test_onyx_client_is_never_stored_and_signs_in_only_where_allowed(
     }
     assert enabled == {"gmail"}
     with pytest.raises(OnyxError):
-        _set_products(db_session, admin, integration, McpAppProductInput(key="drive"))
+        _set_products(db_session, admin, integration, CatalogProductInput(key="drive"))
     db_session.rollback()
     with pytest.raises(OnyxError):
         _set_products(
             db_session,
             admin,
             integration,
-            McpAppProductInput(key="gmail", url="https://mcp.example.com/mcp"),
+            CatalogProductInput(key="gmail", url="https://mcp.example.com/mcp"),
         )
     db_session.rollback()
 
@@ -736,9 +728,9 @@ def test_onyx_client_never_goes_to_another_authorization_server(
     _onyx_google(monkeypatch, vendor)
     integration = _create(db_session, admin, None, oauth_client=None)
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
-        mcp_apps.MCP_APPS[GOOGLE].model_copy(
+        integration_catalog.CATALOG[GOOGLE].model_copy(
             update={"authorization_server": "https://accounts.example.com"}
         ),
     )
@@ -749,7 +741,7 @@ def test_onyx_client_never_goes_to_another_authorization_server(
     assert len(_status(vendor)["authorize_requests"]) == requests_before
 
 
-def _add_app(
+def _add_from_catalog(
     db_session: Session,
     user: User,
     key: str,
@@ -762,7 +754,7 @@ def _add_app(
             name=f"probe-{uuid4().hex[:6]}",
             auth_mode=IntegrationAuthMode.INDIVIDUAL,
             auth_method=IntegrationAuthMethod.OAUTH2,
-            config=McpServerConfigInput(mcp_app=key),
+            config=McpServerConfigInput(catalog_key=key),
         ),
         db_session,
     )
@@ -770,131 +762,69 @@ def _add_app(
     return integration
 
 
-def _probe_app(monkeypatch: pytest.MonkeyPatch) -> str:
-    """A catalog app that no other test adds."""
-    key = f"probe_{uuid4().hex[:8]}"
-    monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
-        key,
-        mcp_apps.MCP_APPS["linear"].model_copy(update={"key": key}),
-    )
-    return key
-
-
-def _app_view(
-    db_session: Session, user: User, key: str, *, for_admin: bool = False
-) -> McpAppView:
-    (found,) = [
-        v for v in mcp_app_views(user, db_session, for_admin=for_admin) if v.key == key
-    ]
+def _catalog_view(user: User, key: str) -> CatalogIntegrationView:
+    (found,) = [v for v in catalog_views(user) if v.key == key]
     return found
 
 
-def test_the_catalog_gives_the_state_of_each_app_for_the_caller(
-    db_session: Session,
-    admin: User,
-    make_test_user: MakeTestUser,
-    monkeypatch: pytest.MonkeyPatch,
+def test_each_manager_can_set_up_each_catalog_entry(
+    db_session: Session, admin: User, make_test_user: MakeTestUser
 ) -> None:
-    member = make_test_user("mcp-app-catalog-member")
-    key = _probe_app(monkeypatch)
-
-    fresh = _app_view(db_session, member, key)
-    assert (fresh.access.state, fresh.access.reason, fresh.can_set_up) == (
-        MemberIntegrationState.NOT_AVAILABLE,
-        IntegrationStateReason.NOT_SET_UP,
-        False,
-    )
-    assert _app_view(db_session, admin, key, for_admin=True).can_set_up
-
-    group = make_group(db_session)
-    db_session.commit()
-    organization = _add_app(db_session, admin, key, IntegrationAvailability.OFF)
-    try:
-        # An app that is off is still set up: no second setup.
-        shown = _app_view(db_session, admin, key, for_admin=True)
-        assert (shown.integration_id, shown.can_set_up) == (organization.id, False)
-        # Given to no one yet: the member has no access, it is set up.
-        hidden = _app_view(db_session, member, key)
-        assert (hidden.access.state, hidden.access.reason) == (
-            MemberIntegrationState.NOT_AVAILABLE,
-            IntegrationStateReason.NO_ACCESS,
-        )
-
-        set_availability__no_commit(
-            admin,
-            organization,
-            IntegrationAvailabilityUpdate(
-                state=IntegrationAvailability.OFF,
-                group_settings=[
-                    IntegrationGroupSettingChange(
-                        group_id=group.id, state=IntegrationAvailability.AVAILABLE
-                    )
-                ],
-            ),
-            db_session,
-        )
-        db_session.commit()
-        # The admin gave the app to a group that the member is not in.
-        outside = _app_view(db_session, member, key)
-        assert (outside.access.state, outside.access.reason) == (
-            MemberIntegrationState.NOT_AVAILABLE,
-            IntegrationStateReason.NO_ACCESS,
-        )
-
-        set_availability__no_commit(
-            admin,
-            organization,
-            IntegrationAvailabilityUpdate(
-                state=IntegrationAvailability.OFF, user_ids=[member.id]
-            ),
-            db_session,
-        )
-        db_session.commit()
-        given = _app_view(db_session, member, key)
-        access = member_view(member, organization, db_session).access
-        assert (given.integration_id, given.access.state, given.access.reason) == (
-            organization.id,
-            access.state,
-            access.reason,
-        )
-    finally:
-        db_session.rollback()
-        delete_integrations(db_session, [organization.id])
-        db_session.delete(group)
-        db_session.commit()
-
-
-def test_an_app_that_a_scoped_manager_added_is_not_set_up_again(
-    db_session: Session,
-    admin: User,
-    make_test_user: MakeTestUser,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    scoped = make_test_user("mcp-app-scoped")
+    member = make_test_user("catalog-member")
+    scoped = make_test_user("catalog-scoped")
     scoped.is_group_manager = True
     db_session.commit()
-    key = _probe_app(monkeypatch)
+    key = "linear"
 
-    added = _add_app(db_session, scoped, key)
+    assert not _catalog_view(member, key).can_set_up
+    assert _catalog_view(scoped, key).can_set_up
+    assert _catalog_view(admin, key).can_set_up
+    added = _add_from_catalog(db_session, admin, key, IntegrationAvailability.OFF)
     try:
-        shown = _app_view(db_session, admin, key, for_admin=True)
-        assert (shown.integration_id, shown.can_set_up) == (added.id, False)
-        assert _app_view(db_session, scoped, key).integration_id == added.id
+        # A setup does not use up the entry.
+        assert _catalog_view(admin, key).can_set_up
+        assert _catalog_view(scoped, key).can_set_up
     finally:
         db_session.rollback()
         delete_integrations(db_session, [added.id])
 
 
-def test_connect_turns_an_app_on_and_disconnect_turns_it_off(
+def test_a_catalog_entry_can_be_set_up_many_times(
+    db_session: Session, admin: User, make_test_user: MakeTestUser
+) -> None:
+    member = make_test_user("catalog-many-member")
+    key = "linear"
+
+    first = _add_from_catalog(db_session, admin, key, IntegrationAvailability.AVAILABLE)
+    ids = [first.id]
+    try:
+        second = _add_from_catalog(
+            db_session, admin, key, IntegrationAvailability.AVAILABLE
+        )
+        ids.append(second.id)
+        assert first.id != second.id
+        admin_rows = {
+            view.id: view.catalog_key
+            for view in list_admin_integrations(admin, db_session)
+        }
+        assert (admin_rows[first.id], admin_rows[second.id]) == (key, key)
+        assert member_view(member, first, db_session).catalog_key == key
+        assert member_view(member, second, db_session).catalog_key == key
+    finally:
+        db_session.rollback()
+        delete_integrations(db_session, ids)
+
+
+def test_connect_turns_a_catalog_integration_on_and_disconnect_turns_it_off(
     db_session: Session, admin: User, vendor: str, make_test_user: MakeTestUser
 ) -> None:
-    member = make_test_user("mcp-app-connect-member")
+    member = make_test_user("catalog-connect-member")
     integration = _create(
         db_session, admin, _products(vendor), policy=IntegrationAvailability.AVAILABLE
     )
     view = member_view(member, integration, db_session)
-    # The product list is the truth of an app: it has no one server URL.
+    # The product list is the truth of a catalog integration: it has no one
+    # server URL.
     assert view.server_url is None
     assert (view.access.state, view.access.user_enabled) == (
         MemberIntegrationState.NOT_CONNECTED,
@@ -929,8 +859,8 @@ def test_admin_states_and_the_required_flag(
         oauth_client=None,
         policy=IntegrationAvailability.REQUIRED,
     )
-    off_one = _add_app(
-        db_session, admin, _probe_app(monkeypatch), IntegrationAvailability.OFF
+    off_one = _add_from_catalog(
+        db_session, admin, "linear", IntegrationAvailability.OFF
     )
 
     def states() -> dict[
@@ -946,9 +876,9 @@ def test_admin_states_and_the_required_flag(
     assert member_view(admin, required, db_session).access.required
 
     # A product that the catalog later takes off Onyx's own client.
-    google = mcp_apps.MCP_APPS[GOOGLE]
+    google = integration_catalog.CATALOG[GOOGLE]
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
         google.model_copy(
             update={
@@ -988,9 +918,9 @@ def test_a_product_that_the_catalog_dropped_turns_off_with_onyx_client(
 ) -> None:
     _onyx_google(monkeypatch, vendor)
     integration = _create(db_session, admin, None, oauth_client=None)
-    google = mcp_apps.MCP_APPS[GOOGLE]
+    google = integration_catalog.CATALOG[GOOGLE]
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
         google.model_copy(
             update={"products": tuple(p for p in google.products if p.key != "gmail")}
@@ -998,10 +928,10 @@ def test_a_product_that_the_catalog_dropped_turns_off_with_onyx_client(
     )
 
     with pytest.raises(OnyxError):
-        _set_products(db_session, admin, integration, McpAppProductInput(key="gmail"))
+        _set_products(db_session, admin, integration, CatalogProductInput(key="gmail"))
     db_session.rollback()
     _set_products(
-        db_session, admin, integration, McpAppProductInput(key="gmail", enabled=False)
+        db_session, admin, integration, CatalogProductInput(key="gmail", enabled=False)
     )
 
     assert not any(s.enabled for s in list_mcp_servers(integration.id, db_session))
@@ -1011,9 +941,9 @@ def test_onyx_client_signs_in_only_over_the_catalog_scheme(
     db_session: Session, admin: User, vendor: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _onyx_google(monkeypatch, vendor)
-    google = mcp_apps.MCP_APPS[GOOGLE]
+    google = integration_catalog.CATALOG[GOOGLE]
     monkeypatch.setitem(
-        mcp_apps.MCP_APPS,
+        integration_catalog.CATALOG,
         GOOGLE,
         google.model_copy(
             update={
@@ -1031,7 +961,7 @@ def test_onyx_client_signs_in_only_over_the_catalog_scheme(
         _create(
             db_session,
             admin,
-            [McpAppProductInput(key="gmail", url=f"{vendor}/mail/mcp")],
+            [CatalogProductInput(key="gmail", url=f"{vendor}/mail/mcp")],
             oauth_client=None,
         )
 
@@ -1082,7 +1012,7 @@ def test_a_refresh_keeps_the_policies_of_a_product_that_is_off(
     )
     db_session.commit()
     _set_products(
-        db_session, admin, integration, McpAppProductInput(key="drive", enabled=False)
+        db_session, admin, integration, CatalogProductInput(key="drive", enabled=False)
     )
 
     refresh_actions__no_commit(admin, integration, db_session)
@@ -1118,7 +1048,7 @@ def test_a_refresh_keeps_the_policies_of_a_product_that_does_not_answer(
         db_session,
         admin,
         integration,
-        McpAppProductInput(key="drive", url=f"{vendor}/no-such-server/mcp"),
+        CatalogProductInput(key="drive", url=f"{vendor}/no-such-server/mcp"),
     )
 
     refresh_actions__no_commit(admin, integration, db_session)
@@ -1134,21 +1064,10 @@ def test_a_refresh_keeps_the_policies_of_a_product_that_does_not_answer(
     ) == {"drive__whoami"}
 
 
-def test_an_app_is_set_up_once(
-    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
+def test_a_catalog_integration_keeps_its_oauth_sign_in(
+    db_session: Session, admin: User
 ) -> None:
-    key = _probe_app(monkeypatch)
-    _add_app(db_session, admin, key)
-
-    with pytest.raises(OnyxError) as error:
-        _add_app(db_session, admin, key)
-    assert error.value.error_code is OnyxErrorCode.CONFLICT
-
-
-def test_an_app_keeps_its_oauth_sign_in(
-    db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    integration = _add_app(db_session, admin, _probe_app(monkeypatch))
+    integration = _add_from_catalog(db_session, admin, "linear")
 
     with pytest.raises(OnyxError):
         update_integration__no_commit(
@@ -1172,7 +1091,9 @@ def test_a_new_oauth_client_keeps_the_transport(
             auth_method=IntegrationAuthMethod.OAUTH2,
             oauth_client=MOCK_CLIENT,
             config=McpServerConfigInput(
-                mcp_app=GOOGLE, products=_products(vendor), transport=MCPTransport.SSE
+                catalog_key=GOOGLE,
+                products=_products(vendor),
+                transport=MCPTransport.SSE,
             ),
         ),
         db_session,

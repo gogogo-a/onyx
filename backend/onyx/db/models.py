@@ -6395,9 +6395,11 @@ class Integration(Base):
     extra_server_urls: Mapped[list[str]] = mapped_column(
         postgresql.ARRAY(String), nullable=False, default=list, server_default="{}"
     )
-    # The catalog MCP app (onyx/integrations/mcp_app_catalog.json) that made
-    # the integration's servers; None for a server that an admin added by URL.
-    mcp_app: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The entry of the Onyx integration catalog
+    # (onyx/integrations/integration_catalog.json) that the integration was
+    # set up from; None for a server that an admin added by URL. Many
+    # integrations can come from one entry.
+    catalog_key: Mapped[str | None] = mapped_column(String, nullable=True)
     # The API row of its kind that holds the settings. Deleting that row
     # deletes the integration. The settings of an MCP integration are its
     # mcp_server rows, which point at it.

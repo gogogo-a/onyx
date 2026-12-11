@@ -61,23 +61,6 @@ def list_integrations(db_session: Session) -> list[Integration]:
     return list(db_session.scalars(select(Integration).order_by(Integration.id)).all())
 
 
-def list_mcp_app_integrations(
-    db_session: Session, mcp_app: str | None = None
-) -> list[Integration]:
-    """The integrations of catalog MCP apps, or of the app ``mcp_app``, by id."""
-    return list(
-        db_session.scalars(
-            select(Integration)
-            .where(
-                Integration.mcp_app.is_not(None)
-                if mcp_app is None
-                else Integration.mcp_app == mcp_app
-            )
-            .order_by(Integration.id)
-        ).all()
-    )
-
-
 def loaded_mcp_server_ids(integration_id: int, db_session: Session) -> set[int]:
     """The MCP servers of the integration that have actions."""
     return {
@@ -603,7 +586,7 @@ def insert_integration__no_commit(
     external_app_id: int | None = None,
     tool_id: int | None = None,
     api_app_id: int | None = None,
-    mcp_app: str | None = None,
+    catalog_key: str | None = None,
     db_session: Session,
 ) -> Integration:
     """Insert an integration. With no API kind row id it is an MCP
@@ -630,7 +613,7 @@ def insert_integration__no_commit(
         auth_method=auth_method,
         credential_fields=credential_fields,
         header_template=header_template,
-        mcp_app=mcp_app,
+        catalog_key=catalog_key,
     )
     db_session.add(integration)
     db_session.flush()

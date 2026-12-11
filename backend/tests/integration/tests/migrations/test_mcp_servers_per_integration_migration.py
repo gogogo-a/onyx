@@ -1,7 +1,7 @@
 """The MCP server link moves from integration.mcp_server_id to
 mcp_server.integration_id, each MCP action records its server, and an
 integration whose server was shared with a group can be deleted. A
-downgrade drops an app that has no server. An integration has no Default
+downgrade drops a catalog integration that has no server. An integration has no Default
 setting: the upgrade keeps it on for each user who had it on. Shares become
 grants and group settings, and a private integration is given to its owner,
 so nobody loses access."""
@@ -110,7 +110,7 @@ def test_upgrade_moves_the_server_link_and_tags_the_actions(engine: Engine) -> N
         with engine.connect() as conn:
             assert conn.execute(
                 text(
-                    "SELECT s.integration_id, s.enabled, s.product_key, i.mcp_app "
+                    "SELECT s.integration_id, s.enabled, s.product_key, i.catalog_key "
                     "FROM mcp_server s JOIN integration i ON i.id = s.integration_id "
                     "WHERE s.id = :id"
                 ),
@@ -164,16 +164,16 @@ def test_upgrade_moves_the_server_link_and_tags_the_actions(engine: Engine) -> N
             )
 
 
-def test_a_downgrade_drops_an_app_with_no_server(engine: Engine) -> None:
+def test_a_downgrade_drops_a_catalog_integration_with_no_server(engine: Engine) -> None:
     upgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision="head")
     with engine.begin() as conn:
         integration_id = conn.execute(
             text(
                 "INSERT INTO integration (kind, name, installation_policy, "
-                "auth_mode, mcp_app) VALUES ('mcp', :name, 'AVAILABLE', "
+                "auth_mode, catalog_key) VALUES ('mcp', :name, 'AVAILABLE', "
                 "'individual', 'linear') RETURNING id"
             ),
-            {"name": f"app-{uuid4().hex[:8]}"},
+            {"name": f"catalog-{uuid4().hex[:8]}"},
         ).scalar_one()
 
     downgrade_postgres(database=POSTGRES_DB, config_name="alembic", revision=BEFORE)

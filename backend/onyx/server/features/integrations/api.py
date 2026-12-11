@@ -24,10 +24,10 @@ from onyx.integrations.connections import (
 from onyx.integrations.service import (
     action_grants,
     agent_catalog,
+    catalog_views,
     get_member_integration,
     list_member_integrations,
     load_unloaded_mcp_actions,
-    mcp_app_views,
     member_detail,
     member_view,
     save_connection_fields__no_commit,
@@ -37,9 +37,9 @@ from onyx.server.features.integrations.models import (
     ActionGrantsResponse,
     ActionGrantsUpdate,
     AgentIntegrationOption,
+    CatalogIntegrationView,
     ConnectionFieldsRequest,
     IntegrationEnableRequest,
-    McpAppView,
     MemberIntegration,
     MemberIntegrationDetail,
 )
@@ -60,14 +60,13 @@ def list_integrations_for_member(
     return list_member_integrations(user, db_session)
 
 
-@router.get("/mcp-apps")
-def list_mcp_apps_for_member(
+@router.get("/catalog")
+def list_catalog_for_member(
     user: User = Depends(_member),
-    db_session: Session = Depends(get_session),
-) -> list[McpAppView]:
-    """The catalog of MCP apps, with the member's state of each. An action
-    manager sets an app up through POST /admin/integrations."""
-    return mcp_app_views(user, db_session, for_admin=False)
+) -> list[CatalogIntegrationView]:
+    """The entries of the Onyx integration catalog. An action manager sets
+    up an entry through POST /admin/integrations, as many times as needed."""
+    return catalog_views(user)
 
 
 @router.get("/agent-catalog")

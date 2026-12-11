@@ -15,7 +15,7 @@ from onyx.db.enums import (
     PluginInstallationPolicy,
 )
 from onyx.integrations.connection_models import IntegrationStatus
-from onyx.integrations.mcp_apps import McpAppSetupStep
+from onyx.integrations.integration_catalog import CatalogSetupStep
 from onyx.integrations.models import EffectivePolicy
 from onyx.oauth.models import SafeOAuthReturnPath
 from onyx.server.features.mcp.models import HeaderTemplate
@@ -152,9 +152,12 @@ class MemberIntegration(BaseModel):
     credential_values: dict[str, str]
     external_app_id: int | None
     service_urls: list[str]
-    # The URL of an MCP server added by URL. None for an MCP app: its
-    # products are its servers.
+    # The URL of an MCP server added by URL. None for a catalog integration:
+    # its products are its servers.
     server_url: str | None
+    # The key of the catalog entry that the integration was set up from. None
+    # for an integration that is not from the Onyx catalog.
+    catalog_key: str | None
     # For matching plugin servers on the server only; members never see it.
     extra_server_urls: list[str] = Field(default=[], exclude=True)
     mcp_server_urls: list[str] = Field(default=[], exclude=True)
@@ -187,8 +190,8 @@ class OAuthClientView(BaseModel):
     has_client_secret: bool
 
 
-class McpAppProductInput(BaseModel):
-    """One product of an MCP app: its MCP server."""
+class CatalogProductInput(BaseModel):
+    """One product of a catalog integration: its MCP server."""
 
     key: str
     enabled: bool = True
@@ -197,8 +200,8 @@ class McpAppProductInput(BaseModel):
 
 
 class McpServerConfigInput(BaseModel):
-    """An MCP server at ``server_url``, or an MCP app of the catalog
-    (``mcp_app``), which has one MCP server for each product."""
+    """An MCP server at ``server_url``, or an integration from the Onyx
+    catalog (``catalog_key``), which has one MCP server for each product."""
 
     shape: Literal[IntegrationShape.MCP_SERVER] = IntegrationShape.MCP_SERVER
     server_url: str | None = None
@@ -206,23 +209,23 @@ class McpServerConfigInput(BaseModel):
     # Send the chat session ID and the chat's file IDs in the MCP _meta of
     # each tool call. None keeps the stored value (off for a new server).
     sends_chat_file_ids: bool | None = None
-    # The key of an MCP app in GET /admin/integrations/mcp-apps.
-    mcp_app: str | None = None
+    # The key of an entry in GET /integrations/catalog.
+    catalog_key: str | None = None
     # The products to change. A product left out keeps its setting. On a
     # create, each product that is on by default and that the OAuth client
     # can use is on.
-    products: list[McpAppProductInput] | None = None
+    products: list[CatalogProductInput] | None = None
 
     @model_validator(mode="after")
-    def _server_url_or_mcp_app(self) -> "McpServerConfigInput":
-        if (self.server_url is None) == (self.mcp_app is None):
-            raise ValueError("Send a server URL or an MCP app.")
-        if self.products is not None and self.mcp_app is None:
-            raise ValueError("Only an MCP app has products.")
+    def _server_url_or_catalog_key(self) -> "McpServerConfigInput":
+        if (self.server_url is None) == (self.catalog_key is None):
+            raise ValueError("Send a server URL or a catalog key.")
+        if self.products is not None and self.catalog_key is None:
+            raise ValueError("Only a catalog integration has products.")
         return self
 
 
-class McpAppProductView(BaseModel):
+class CatalogProductView(BaseModel):
     key: str
     name: str
     url: str
@@ -240,8 +243,8 @@ class McpServerConfigView(BaseModel):
     server_url: str
     transport: MCPTransport
     sends_chat_file_ids: bool
-    mcp_app: str | None = None
-    products: list[McpAppProductView] = []
+    catalog_key: str | None = None
+    products: list[CatalogProductView] = []
     # The integration signs in with Onyx's own OAuth client.
     uses_onyx_client: bool = False
 
@@ -351,6 +354,9 @@ class AdminIntegration(BaseModel):
     message: str | None
     organization_status: IntegrationStatus | None
     can_manage: bool
+    # The key of the catalog entry that the integration was set up from. None
+    # for an integration that is not from the Onyx catalog.
+    catalog_key: str | None
     # False when the user cannot manage it, or when Onyx provides the app.
     can_delete: bool
 
@@ -419,7 +425,7 @@ class AdminIntegrationDetail(AdminIntegration):
     extra_server_urls: list[str]
 
 
-class McpAppCatalogProduct(BaseModel):
+class CatalogEntryProduct(BaseModel):
     key: str
     name: str
     url: str
@@ -431,13 +437,9 @@ class McpAppCatalogProduct(BaseModel):
     reason: IntegrationStateReason | None = None
 
 
-class McpAppAccess(BaseModel):
-    state: MemberIntegrationState
-    reason: IntegrationStateReason | None = None
-
-
-class McpAppView(BaseModel):
-    """One MCP app of the catalog, for the setup page."""
+class CatalogIntegrationView(BaseModel):
+    """One entry of the Onyx integration catalog, for the setup page. An
+    entry is a suggestion: an organization can set it up many times."""
 
     key: str
     name: str
@@ -448,23 +450,15 @@ class McpAppView(BaseModel):
     needs_oauth_client: bool
     # Onyx's own client can sign in, so the admin can leave the client out.
     onyx_client_available: bool
-    # On the member list, the integration of the app that the caller can
-    # use. On the admin list, the integration of the app.
-    integration_id: int | None
-    # The caller may set up the app: the caller manages integrations, and no
-    # integration of the app exists.
+    # The caller can add integrations, so it can set up the entry.
     can_set_up: bool
-    # What the caller gets from the app: the state of the caller's
-    # integration of it; not_available (no_access) outside the groups that an
-    # admin gave it to; else not_available (not_set_up).
-    access: McpAppAccess
     # The redirect URI to register with the vendor's OAuth client.
     redirect_uri: str
     console_url: str | None
-    setup_steps: list[McpAppSetupStep]
+    setup_steps: list[CatalogSetupStep]
     apis_to_enable: list[str]
     enable_command: str | None
-    products: list[McpAppCatalogProduct]
+    products: list[CatalogEntryProduct]
 
 
 class PresetView(BaseModel):

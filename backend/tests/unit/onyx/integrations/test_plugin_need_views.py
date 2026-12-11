@@ -69,6 +69,7 @@ def _integration(
         external_app_id=None,
         service_urls=[],
         server_url=server_url,
+        catalog_key=None,
         extra_server_urls=extra_server_urls or [],
         mcp_server_urls=(
             [server_url]

@@ -38,12 +38,12 @@ from onyx.integrations.connections import (
     MissingHeaderValueError,
     has_placeholder,
     mcp_sign_in_scopes,
-    onyx_app_of,
+    onyx_client_entry_of,
     render_headers,
     resolve_connection,
     sign_in_host,
 )
-from onyx.integrations.mcp_apps import load_mcp_server_config
+from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.integrations.models import CallCredentials, McpServerConfig
 from onyx.server.features.mcp.models import MCPServerConnection, merge_mcp_headers
 from onyx.server.features.mcp.oauth import (
@@ -240,7 +240,7 @@ def scope_step_up(
     the next sign-in would ask for a scope that the connection was not
     granted, the connection needs that sign-in: True, and it is set to Needs
     reconnect as ``mark_credential_rejected`` does. False when the next
-    sign-in asks for nothing more: the app's client or the admin does not
+    sign-in asks for nothing more: the OAuth client or the admin does not
     allow the scope, and a new sign-in would not help. Calls the servers, on
     this error path only."""
     if (
@@ -257,7 +257,7 @@ def scope_step_up(
         granted = set(read_connection(connection).granted_scopes or [])
         discovery = oauth_client.provider_mode is IntegrationOAuthProviderMode.DISCOVERY
         stored_scopes = list(oauth_client.scopes or [])
-        onyx_app = onyx_app_of(integration, oauth_client)
+        onyx_entry = onyx_client_entry_of(integration, oauth_client)
         server_urls = [
             endpoint.url
             for endpoint in load_mcp_server_config(
@@ -266,7 +266,7 @@ def scope_step_up(
         ]
     # Discovery calls the servers, after the session is closed.
     requested = (
-        mcp_sign_in_scopes(server_urls, onyx_app) if discovery else stored_scopes
+        mcp_sign_in_scopes(server_urls, onyx_entry) if discovery else stored_scopes
     )
     if set(requested) <= granted:
         return False

@@ -36,9 +36,9 @@ from onyx.integrations.actions import integration_actions_by_id
 from onyx.integrations.call_credentials import resolve_call_credentials
 from onyx.integrations.connection_models import ConnectionState
 from onyx.integrations.connections import ConnectionProblem
+from onyx.integrations.integration_catalog import mcp_server_config
 from onyx.integrations.kinds.api import ApiKindHandler
 from onyx.integrations.kinds.models import ChatToolContext
-from onyx.integrations.mcp_apps import mcp_server_config
 from onyx.integrations.models import (
     ActionSettings,
     ApiConfig,

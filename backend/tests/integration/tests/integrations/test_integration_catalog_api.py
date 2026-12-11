@@ -1,5 +1,5 @@
-"""The MCP app routes over HTTP against a live stack: the catalog for members
-and admins, a member's own app, and an admin's app with products. The MCP
+"""The catalog routes over HTTP against a live stack: the catalog for members
+and admins, and an admin's catalog integration with products. The MCP
 servers are the mock vendor in tests/integration/mock_services."""
 
 import socket
@@ -110,7 +110,7 @@ def _google(vendor: str, **enabled: bool) -> dict[str, Any]:
         },
         "config": {
             "shape": "mcp_server",
-            "mcp_app": GOOGLE,
+            "catalog_key": GOOGLE,
             "products": [
                 {
                     "key": "gmail",
@@ -131,34 +131,28 @@ def _google(vendor: str, **enabled: bool) -> dict[str, Any]:
     }
 
 
-def _app(views: list[dict[str, Any]], key: str) -> dict[str, Any]:
+def _entry(views: list[dict[str, Any]], key: str) -> dict[str, Any]:
     return next(view for view in views if view["key"] == key)
 
 
 def test_members_and_admins_read_the_catalog(
     admin_user: DATestUser, basic_user: DATestUser
 ) -> None:
-    member = _call(basic_user, "GET", "/integrations/mcp-apps")
+    member = _call(basic_user, "GET", "/integrations/catalog")
     member.raise_for_status()
-    google = _app(member.json(), GOOGLE)
-    assert google["can_set_up"] is False and "can_add" not in google
-    assert set(google["access"]) == {"state", "reason"}
-    # Members add no app themselves.
-    assert _call(basic_user, "POST", "/integrations/mcp-apps/linear").status_code in (
-        404,
-        405,
-    )
+    google = _entry(member.json(), GOOGLE)
+    assert google["can_set_up"] is False
+    assert "integration_id" not in google and "access" not in google
 
-    admin = _call(admin_user, "GET", "/admin/integrations/mcp-apps")
+    admin = _call(admin_user, "GET", "/integrations/catalog")
     admin.raise_for_status()
-    google = _app(admin.json(), GOOGLE)
+    google = _entry(admin.json(), GOOGLE)
     assert google["needs_oauth_client"] is True
-    assert google["can_set_up"] is (google["integration_id"] is None)
+    assert google["can_set_up"] is True
     assert [product["key"] for product in google["products"]][:2] == ["gmail", "drive"]
-    assert _call(basic_user, "GET", "/admin/integrations/mcp-apps").status_code == 403
 
 
-def test_an_mcp_app_with_a_server_url_is_refused(admin_user: DATestUser) -> None:
+def test_a_catalog_key_with_a_server_url_is_refused(admin_user: DATestUser) -> None:
     body = _google("https://mcp.example.com")
     body["config"]["server_url"] = "https://mcp.example.com/mcp"
     assert _call(admin_user, "POST", "/admin/integrations", body).status_code in (
@@ -196,7 +190,7 @@ def test_an_admin_turns_products_on_and_off(
         {
             "config": {
                 "shape": "mcp_server",
-                "mcp_app": GOOGLE,
+                "catalog_key": GOOGLE,
                 "products": [
                     {"key": "gmail", "url": f"{vendor}/mail/mcp"},
                     {"key": "drive", "url": f"{vendor}/files/mcp"},
@@ -220,7 +214,7 @@ def test_an_admin_turns_products_on_and_off(
         {
             "config": {
                 "shape": "mcp_server",
-                "mcp_app": GOOGLE,
+                "catalog_key": GOOGLE,
                 "products": [{"key": "gmail", "enabled": False}],
             }
         },

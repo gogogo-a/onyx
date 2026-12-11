@@ -17,7 +17,7 @@ from onyx.db.integration_access import (
 from onyx.db.models import User
 from onyx.db.plugin import get_versions_needs, list_organization_plugin_versions
 from onyx.integrations.connection_models import ConnectionState
-from onyx.integrations.mcp_apps import MCP_APPS
+from onyx.integrations.integration_catalog import CATALOG
 from onyx.integrations.models import (
     NeedCounts,
     PluginNeedState,
@@ -123,11 +123,11 @@ def need_views(
     return views
 
 
-# The app of the catalog that serves each product server URL.
-_APP_KEY_BY_SERVER: dict[str, str] = {
-    key: app.key
-    for app in MCP_APPS.values()
-    for product in app.products
+# The catalog entry that serves each product server URL.
+_CATALOG_KEY_BY_SERVER: dict[str, str] = {
+    key: entry.key
+    for entry in CATALOG.values()
+    for product in entry.products
     if (key := mcp_server_match_key(product.url)) is not None
 }
 
@@ -196,15 +196,19 @@ def requested_servers(user: User, db_session: Session) -> list[RequestedServer]:
             key = mcp_server_match_key(view.url)
             if key is None:
                 continue
-            # An app of the catalog is one request for all of its servers.
-            app_key = _APP_KEY_BY_SERVER.get(key)
+            # A catalog entry is one request for all of its servers.
+            catalog_key = _CATALOG_KEY_BY_SERVER.get(key)
             server = servers.setdefault(
-                f"app:{app_key}" if app_key is not None else key,
+                f"catalog:{catalog_key}" if catalog_key is not None else key,
                 RequestedServer(
-                    name=MCP_APPS[app_key].name if app_key is not None else view.name,
+                    name=(
+                        CATALOG[catalog_key].name
+                        if catalog_key is not None
+                        else view.name
+                    ),
                     url=view.url,
                     transport=view.transport,
-                    mcp_app=app_key,
+                    catalog_key=catalog_key,
                     plugins=[],
                 ),
             )

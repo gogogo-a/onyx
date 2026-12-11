@@ -140,7 +140,7 @@ OpenAPI kind     -> one RestTool per offered operation (custom__<integration id>
 the sign-in of the integration: one OAuth client and one connection for each
 user. A server added by URL is one row with no `product_key`. Each row has
 `enabled`; a row that is off gives no tools and no scopes.
-`integrations/mcp_apps.py:mcp_server_config` (and `load_mcp_server_config`)
+`integrations/integration_catalog.py:mcp_server_config` (and `load_mcp_server_config`)
 gives the `McpServerConfig` of the rows; `McpServerConfig.sign_in_endpoint`
 (the oldest row that is on) is the one sign-in server rule. `fetch_mcp_actions`
 asks each row that is on for its tools, in parallel; a row that fails gives
@@ -154,42 +154,42 @@ action; an action of a row that is off or gone gives no tool. Each tool's SDK
 OAuth provider carries the id and URL of its own row, so a 401 of any row asks
 for a new sign-in.
 
-**MCP apps.** `integrations/mcp_app_catalog.json`, read by
-`integrations/mcp_apps.py`, holds only what no server publishes: the products
+**Integration catalog.** `integrations/integration_catalog.json`, read by
+`integrations/integration_catalog.py`, holds only what no server publishes: the products
 and their default URLs, the setup steps of the vendor console, which products
 can use Onyx's own client (`onyx_client`, false by default), and for Onyx's own
 client the approved scopes (`onyx_client_scopes`) and the issuer of the
-vendor's authorization server. `integration.mcp_app` names the app. A product
+vendor's authorization server. Each entry is a suggestion: an organization can
+set up an entry many times, and each setup is a separate integration.
+`integration.catalog_key` names the entry that an integration was set up from
+(None for a server added by URL); member and admin integration rows carry it,
+so the web can group the integrations from the Onyx catalog. A product
 has a row, with its `product_key`, only after it is first on: create with
-`config.mcp_app` makes a row for each product that is on, and
+`config.catalog_key` makes a row for each product that is on, and
 `config.products` turns products on or off and changes their URLs. A row that
 goes off stays, off. The admin view lists a catalog product with no row as off,
 at the catalog URL, and a row whose product the catalog no longer has with the
 reason `removed_from_catalog`; the admin can turn it off. The `sign_in_host`
-of an app is the app and the catalog's authorization server, so a product that
-comes on, goes off or changes its URL keeps the connections. A product that
-goes off, or whose URL or transport changed, loses its actions and keeps its
-policies. An app with `needs_oauth_client`, no client ID and no Onyx client is
-not set up: the admin sees the reason `missing_client`, members cannot use it,
-and a sign-in does not start.
-`GET /integrations/mcp-apps` and `GET /admin/integrations/mcp-apps` list the
-catalog (`service.mcp_app_views`). Each app carries the caller's `access`
-(the state and reason of the caller's integration of the app; not_available
-and no_access when an integration of the app exists that the caller cannot
-use; else not_available and not_set_up) and
-`can_set_up` (the caller manages actions and no integration of the app
-exists, also one that is off). The admin list, which a scoped manager reads
-too, names the integration of an app only to a caller that manages it or
-can use it (`managed_integration_ids`). Only an action manager adds an app (`POST /admin/integrations`); members
-add no integration. The member view of an app has no
-`server_url`: its products are its servers. An app signs in in DISCOVERY mode:
-with the admin's client, with DCR or CIMD, or, on cloud, with Onyx's own client
-(`MCP_APP_<VENDOR>_CLIENT_ID` and `_CLIENT_SECRET`). Onyx's own client is never
-stored: an app's OAuth client row with no client ID uses it
-(`mcp_apps.uses_onyx_client`), and `IntegrationTokenStorage` reads it from the
+of a catalog integration is its catalog key and the catalog's authorization
+server, so a product that comes on, goes off or changes its URL keeps the
+connections. A product that goes off, or whose URL or transport changed, loses
+its actions and keeps its policies. A catalog integration with
+`needs_oauth_client`, no client ID and no Onyx client is not set up: the admin
+sees the reason `missing_client`, members cannot use it, and a sign-in does
+not start.
+`GET /integrations/catalog` lists the catalog entries for every user
+(`service.catalog_views`): the facts of each entry, and `can_set_up` when the
+caller manages actions. Only an action manager sets up
+an entry (`POST /admin/integrations`); members add no integration. The member
+view of a catalog integration has no `server_url`: its products are its
+servers. A catalog integration signs in in DISCOVERY mode: with the admin's
+client, with DCR or CIMD, or, on cloud, with Onyx's own client
+(`ONYX_OAUTH_<VENDOR>_CLIENT_ID` and `_CLIENT_SECRET`). Onyx's own client is never
+stored: an OAuth client row of a catalog integration with no client ID uses it
+(`integration_catalog.uses_onyx_client`), and `IntegrationTokenStorage` reads it from the
 deployment at each use, only while each row that is on is a catalog product at
-the catalog's scheme and host (`mcp_apps.on_catalog_hosts`). With it, a product is on
-only when `mcp_apps.product_allowed`, and the sign-in fails before the secret
+the catalog's scheme and host (`integration_catalog.on_catalog_hosts`). With it, a product is on
+only when `integration_catalog.product_allowed`, and the sign-in fails before the secret
 leaves when the authorization server is not the catalog's.
 
 **Scopes.** Discovery owns the scopes of a DISCOVERY sign-in
@@ -206,7 +206,7 @@ that gets it fails with "needs more access".
 only: when the next sign-in would ask for a scope that the connection was not
 granted, the connection goes to Needs reconnect (the token-fingerprint guard
 of `mark_credential_rejected`); otherwise the call fails with an error that the
-app's client or the admin does not allow the permission, and nothing loops.
+OAuth client or the admin does not allow the permission, and nothing loops.
 
 **OAuth client registration.** With `KNOWN_PROVIDER` mode, the admin supplies
 the client ID and endpoints. With `AUTO_DISCOVERY`, the client registers in
@@ -1046,7 +1046,7 @@ default agent, is Blocked.
    [[craft-scheduled-tasks#task-choices-default-ask]]).
 9. `destination-change-deletes-credentials` **A changed URL or sign-in
    setting resets connections.** `integrations/connections.py:sign_in_settings_for`
-   includes `sign_in_host`: the catalog app and its authorization server, the URLs of the MCP servers of a custom integration (on or off), or the OpenAPI server URL
+   includes `sign_in_host`: the catalog key and its authorization server, the URLs of the MCP servers of a custom integration (on or off), or the OpenAPI server URL
    (without a trailing slash, which older releases kept), the
    GraphQL endpoint URL, the app URL patterns and the preset host values. An admin PATCH that changes it
    sets every connection to Needs reconnect. A new destination must never
@@ -1575,9 +1575,9 @@ Chat: see [[plugins#openapi-enabled-default-chat-only]].
   for a new one: it takes a port argument and serves `/mcp`. A loopback URL,
   `localhost` included, passes the SSRF guard only when the admin SSRF
   Protection level is `DISABLED` (or `MCP_SERVER_ALLOW_LOOPBACK` seeds it).
-  For an MCP app,
+  For a catalog integration,
   `backend/tests/integration/mock_services/mcp_test_server/run_mock_mcp_vendor.py` serves an OAuth server with a
-  pre-registered client and two products; point the app's product URLs at it
+  pre-registered client and two products; point the product URLs at it
   (the script's docstring says how).
 - `investigate-missing-mcp-tools` **Investigate "my MCP tools are missing in chat".** In order: the server
   must be on (`mcp_server.enabled`) and belong to the integration
@@ -1608,8 +1608,8 @@ Chat: see [[plugins#openapi-enabled-default-chat-only]].
 
 - Backend: `backend/tests/unit/onyx/server/features/mcp/`,
   `backend/tests/external_dependency_unit/server/features/mcp/`,
-  `backend/tests/external_dependency_unit/integrations/test_mcp_apps.py` (MCP
-  apps against the mock vendor), the MCP and
+  `backend/tests/external_dependency_unit/integrations/test_integration_catalog.py`
+  (catalog integrations against the mock vendor), the MCP and
   custom tests in `backend/tests/unit/onyx/tools/`, and
   `backend/tests/integration/tests/mcp/`, which runs the mock servers in
   `backend/tests/integration/mock_services/mcp_test_server/`.

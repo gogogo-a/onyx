@@ -52,7 +52,7 @@ from onyx.integrations.connections import (
     render_headers,
     resolve_connection,
 )
-from onyx.integrations.mcp_apps import load_mcp_server_config
+from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.server.features.mcp.oauth import (
     IntegrationTokenStorage,
     integration_mcp_server_connection,

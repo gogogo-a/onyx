@@ -120,7 +120,6 @@ _ADMIN_ROUTES = [
     ("GET", ""),
     ("GET", "/presets"),
     ("GET", "/requested"),
-    ("GET", "/mcp-apps"),
     ("POST", "/openapi-import"),
     ("POST", "/graphql-introspect"),
     ("POST", ""),

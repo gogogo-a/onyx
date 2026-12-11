@@ -48,7 +48,6 @@ from onyx.db.integration import (
     list_integration_actions,
     list_integrations,
     list_integrations_by_ids,
-    list_mcp_app_integrations,
     list_mcp_servers,
     list_mcp_servers_by_integration,
     loaded_mcp_server_ids,
@@ -134,6 +133,16 @@ from onyx.integrations.connections import (
     sign_in_settings_for,
 )
 from onyx.integrations.craft import craft_service_urls
+from onyx.integrations.integration_catalog import (
+    CATALOG,
+    CatalogIntegration,
+    catalog_entry_of,
+    load_mcp_server_config,
+    on_catalog_host,
+    onyx_client,
+    product_allowed,
+    uses_onyx_client,
+)
 from onyx.integrations.kinds.api import (
     sync_integration_actions__no_commit,
 )
@@ -142,15 +151,6 @@ from onyx.integrations.kinds.mcp_server import (
     fetch_mcp_actions,
     mcp_action_specs,
     prepare_mcp_actions_fetch,
-)
-from onyx.integrations.mcp_apps import (
-    MCP_APPS,
-    McpApp,
-    load_mcp_server_config,
-    on_catalog_host,
-    onyx_client,
-    product_allowed,
-    uses_onyx_client,
 )
 from onyx.integrations.models import (
     EffectivePolicy,
@@ -183,6 +183,9 @@ from onyx.server.features.integrations.models import (
     AdminIntegration,
     AdminIntegrationDetail,
     AgentIntegrationOption,
+    CatalogEntryProduct,
+    CatalogIntegrationView,
+    CatalogProductView,
     CredentialField,
     CustomConfigView,
     GraphQLConfigInput,
@@ -200,10 +203,6 @@ from onyx.server.features.integrations.models import (
     IntegrationStateReason,
     IntegrationUpdate,
     IntegrationUserGrantView,
-    McpAppAccess,
-    McpAppCatalogProduct,
-    McpAppProductView,
-    McpAppView,
     McpServerConfigInput,
     McpServerConfigView,
     MemberAction,
@@ -509,68 +508,30 @@ def _preset_view(preset: Preset) -> PresetView:
     )
 
 
-def mcp_app_views(
-    user: User, db_session: Session, *, for_admin: bool
-) -> list[McpAppView]:
-    """The MCP apps of the catalog, with the caller's state of each. The
-    member list gives the integration of each app that the caller can use;
-    the admin list gives the integration of each app, so that no app is set
-    up twice."""
-    states = _integration_states(user, db_session)
-    of_app: dict[str, Integration] = {}
-    usable: dict[str, Integration] = {}
-    for integration in list_mcp_app_integrations(db_session):
-        key = str(integration.mcp_app)
-        of_app.setdefault(key, integration)
-        if integration.id in states:
-            usable.setdefault(key, integration)
-    statuses = integration_statuses(list(usable.values()), user, db_session)
+def catalog_views(user: User) -> list[CatalogIntegrationView]:
+    """The entries of the Onyx integration catalog. A caller who can add
+    integrations can set up each entry, as many times as needed."""
     manages = has_permission(user, Permission.MANAGE_ACTIONS) is not (
         PermissionAuthority.NONE
     )
-    # The admin list names an integration only to a user who manages it or
-    # can use it; another one still blocks a second setup.
-    managed = managed_integration_ids(user, list(of_app.values()), db_session)
-    views: list[McpAppView] = []
-    for app in sorted(MCP_APPS.values(), key=lambda app: app.name):
-        integration = usable.get(app.key)
-        if integration is not None:
-            state, reason, _ = member_state(
-                states[integration.id], integration, statuses[integration.id]
-            )
-        elif app.key in of_app:
-            # An admin gave the app to other people.
-            state = MemberIntegrationState.NOT_AVAILABLE
-            reason = IntegrationStateReason.NO_ACCESS
-        else:
-            state = MemberIntegrationState.NOT_AVAILABLE
-            reason = IntegrationStateReason.NOT_SET_UP
-        of_this = of_app.get(app.key)
-        shown = (
-            of_this
-            if for_admin
-            and of_this is not None
-            and (integration is not None or of_this.id in managed)
-            else integration
-        )
-        onyx = onyx_client(app) is not None
+    views: list[CatalogIntegrationView] = []
+    for entry in sorted(CATALOG.values(), key=lambda entry: entry.name):
+        onyx = onyx_client(entry) is not None
         views.append(
-            McpAppView(
-                key=app.key,
-                name=app.name,
-                description=app.description,
-                needs_oauth_client=app.needs_oauth_client,
+            CatalogIntegrationView(
+                key=entry.key,
+                name=entry.name,
+                description=entry.description,
+                needs_oauth_client=entry.needs_oauth_client,
                 onyx_client_available=onyx,
-                integration_id=shown.id if shown is not None else None,
-                can_set_up=manages and app.key not in of_app,
-                access=McpAppAccess(state=state, reason=reason),
+                can_set_up=manages,
                 redirect_uri=mcp_oauth_redirect_uri(),
-                console_url=app.setup.console_url,
-                setup_steps=list(app.setup.steps),
-                apis_to_enable=list(app.setup.apis_to_enable),
-                enable_command=app.setup.enable_command,
+                console_url=entry.setup.console_url,
+                setup_steps=list(entry.setup.steps),
+                apis_to_enable=list(entry.setup.apis_to_enable),
+                enable_command=entry.setup.enable_command,
                 products=[
-                    McpAppCatalogProduct(
+                    CatalogEntryProduct(
                         key=product.key,
                         name=product.name,
                         url=product.url,
@@ -580,7 +541,7 @@ def mcp_app_views(
                             None if allowed else IntegrationStateReason.NEEDS_OWN_CLIENT
                         ),
                     )
-                    for product in app.products
+                    for product in entry.products
                 ],
             )
         )
@@ -1221,33 +1182,34 @@ def _discover_and_sync(
     sync_integration_actions__no_commit(integration, db_session)
 
 
-def _new_mcp_app(key: str, db_session: Session) -> McpApp:
-    """The catalog app of a new integration. An app is set up once."""
-    app = MCP_APPS.get(key)
-    if app is None:
-        raise OnyxError(OnyxErrorCode.INVALID_INPUT, f"Unknown MCP app '{key}'.")
-    if list_mcp_app_integrations(db_session, key):
-        raise OnyxError(OnyxErrorCode.CONFLICT, f"{app.name} is already set up.")
-    return app
+def _catalog_entry(key: str) -> CatalogIntegration:
+    entry = CATALOG.get(key)
+    if entry is None:
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT, f"The Onyx catalog has no integration '{key}'."
+        )
+    return entry
 
 
-def _app_oauth_client(
-    app: McpApp,
+def _catalog_oauth_client(
+    entry: CatalogIntegration,
     auth_method: IntegrationAuthMethod | None,
     oauth_client: OAuthClientInput | None,
 ) -> OAuthClientInput:
-    """The OAuth client of an MCP app: the one that the admin sent, else none.
-    With none, the sign-in uses Onyx's own client where the deployment has one
-    for the app, else DCR or CIMD. The servers publish the endpoints, so the
-    client has none."""
+    """The OAuth client of a catalog integration: the one that the admin sent,
+    else none. With none, the sign-in uses Onyx's own client where the
+    deployment has one for the catalog entry, else DCR or CIMD. The servers
+    publish the endpoints, so the client has none."""
     if auth_method is not IntegrationAuthMethod.OAUTH2:
-        raise OnyxError(OnyxErrorCode.INVALID_INPUT, f"{app.name} signs in with OAuth.")
+        raise OnyxError(
+            OnyxErrorCode.INVALID_INPUT, f"{entry.name} signs in with OAuth."
+        )
     if oauth_client is None:
         return OAuthClientInput(provider_mode=IntegrationOAuthProviderMode.DISCOVERY)
     if oauth_client.provider_mode is not IntegrationOAuthProviderMode.DISCOVERY:
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
-            f"{app.name} publishes its OAuth settings. Send only the client ID "
+            f"{entry.name} publishes its OAuth settings. Send only the client ID "
             "and secret, with the discovery provider mode.",
         )
     return oauth_client
@@ -1266,22 +1228,22 @@ class _ServerPlan(BaseModel):
 
 def _plan_mcp_servers(
     config: McpServerConfigInput,
-    app: McpApp | None,
+    entry: CatalogIntegration | None,
     servers: Sequence[MCPServer],
     client_id: str | None,
     *,
     new: bool,
 ) -> list[_ServerPlan]:
     """The servers of an MCP integration after a create (``new``) or an
-    update: the one at the server URL, or the products of the app. A product
-    has a row only once it was on: on a create each product that is on by
+    update: the one at the server URL, or the products of the catalog entry. A
+    product has a row only once it was on: on a create each product that is on by
     default, on an update a product that the request turns on. A
     product that the request leaves out keeps its row. A row of a product
     that the catalog no longer has stays, so the admin can turn it off. With
     Onyx's own client (no ``client_id`` of the integration's own), a
     product that is on stays at the catalog's scheme and host and can be on
     only when ``product_allowed``."""
-    if app is None:
+    if entry is None:
         if config.server_url is None:
             raise OnyxError(OnyxErrorCode.INVALID_INPUT, "Send a server URL.")
         validate_mcp_url(config.server_url, "server_url", require_https=False)
@@ -1294,23 +1256,23 @@ def _plan_mcp_servers(
                 enabled=True,
             )
         ]
-    onyx = uses_onyx_client(app, client_id)
+    onyx = uses_onyx_client(entry, client_id)
     rows = {server.product_key: server for server in servers}
     chosen = {product.key: product for product in config.products or []}
     unknown = sorted(
-        set(chosen) - {product.key for product in app.products} - set(rows)
+        set(chosen) - {product.key for product in entry.products} - set(rows)
     )
     if unknown:
         raise OnyxError(
             OnyxErrorCode.INVALID_INPUT,
-            f"{app.name} has no product {', '.join(unknown)}.",
+            f"{entry.name} has no product {', '.join(unknown)}.",
         )
     plans: list[_ServerPlan] = []
     for key in [
-        *(product.key for product in app.products),
-        *(key for key in rows if key is not None and app.product(key) is None),
+        *(product.key for product in entry.products),
+        *(key for key in rows if key is not None and entry.product(key) is None),
     ]:
-        product = app.product(key)
+        product = entry.product(key)
         row = rows.get(key)
         request = chosen.get(key)
         if request is not None:
@@ -1333,13 +1295,13 @@ def _plan_mcp_servers(
         if onyx and enabled and not on_catalog_host(product, url):
             raise OnyxError(
                 OnyxErrorCode.INVALID_INPUT,
-                f"Onyx's {app.name} client signs in only to the catalog's "
+                f"Onyx's {entry.name} client signs in only to the catalog's "
                 f"products at their hosts: {key}.",
             )
         if enabled and product is not None and not product_allowed(product, onyx):
             raise OnyxError(
                 OnyxErrorCode.INVALID_INPUT,
-                f"Onyx's {app.name} client cannot use {product.name}. Turn it "
+                f"Onyx's {entry.name} client cannot use {product.name}. Turn it "
                 "off, or use your own OAuth client.",
             )
         plans.append(
@@ -1444,14 +1406,14 @@ def create_integration__no_commit(
     auth_method = (
         None if request.auth_mode is IntegrationAuthMode.NONE else request.auth_method
     )
-    mcp_app = (
-        _new_mcp_app(config.mcp_app, db_session)
-        if isinstance(config, McpServerConfigInput) and config.mcp_app is not None
+    entry = (
+        _catalog_entry(config.catalog_key)
+        if isinstance(config, McpServerConfigInput) and config.catalog_key is not None
         else None
     )
     oauth_client = (
-        _app_oauth_client(mcp_app, auth_method, request.oauth_client)
-        if mcp_app is not None
+        _catalog_oauth_client(entry, auth_method, request.oauth_client)
+        if entry is not None
         else request.oauth_client
     )
     header_template = request.header_template
@@ -1483,7 +1445,7 @@ def create_integration__no_commit(
     plans = (
         _plan_mcp_servers(
             config,
-            mcp_app,
+            entry,
             [],
             oauth_client.client_id if oauth_client else None,
             new=True,
@@ -1571,7 +1533,7 @@ def create_integration__no_commit(
         external_app_id=external_app_id,
         tool_id=tool_id,
         api_app_id=api_app_id,
-        mcp_app=mcp_app.key if mcp_app is not None else None,
+        catalog_key=entry.key if entry is not None else None,
         db_session=db_session,
     )
     if openapi is not None:
@@ -1640,17 +1602,21 @@ def _apply_config(
     if isinstance(config, McpServerConfigInput):
         # A STDIO server's "URL" is a command, so the transport goes first.
         _validate_mcp_transport(config.transport)
-        if config.mcp_app != integration.mcp_app:
+        if config.catalog_key != integration.catalog_key:
             raise OnyxError(
                 OnyxErrorCode.INVALID_INPUT,
-                "An MCP server cannot become another MCP app.",
+                "An MCP server cannot become another catalog integration.",
             )
         servers = list_mcp_servers(integration.id, db_session)
-        app = MCP_APPS.get(config.mcp_app) if config.mcp_app is not None else None
+        entry = (
+            _catalog_entry(config.catalog_key)
+            if config.catalog_key is not None
+            else None
+        )
         stored_client = get_oauth_client(db_session, integration.id)
         plans = _plan_mcp_servers(
             config,
-            app,
+            entry,
             servers,
             oauth_client.client_id
             if oauth_client is not None
@@ -1798,10 +1764,10 @@ def update_integration__no_commit(
     header_template = _updated_header_template(integration, request, auth_method)
     if "header_template" in fields:
         _check_template_fits(auth_method, header_template)
-    app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
-    if app is not None and fields & _SIGN_IN_FIELDS:
-        _app_oauth_client(
-            app,
+    entry = catalog_entry_of(integration)
+    if entry is not None and fields & _SIGN_IN_FIELDS:
+        _catalog_oauth_client(
+            entry,
             auth_method,
             request.oauth_client if "oauth_client" in fields else None,
         )
@@ -1849,10 +1815,14 @@ def update_integration__no_commit(
         )
 
     config = request.config if "config" in fields else None
-    if config is None and integration.mcp_app is not None and "oauth_client" in fields:
+    if (
+        config is None
+        and integration.catalog_key is not None
+        and "oauth_client" in fields
+    ):
         # A new client checks the products and URLs that it can serve.
         config = McpServerConfigInput(
-            mcp_app=integration.mcp_app,
+            catalog_key=integration.catalog_key,
             transport=next(
                 (
                     server.transport
@@ -2212,13 +2182,13 @@ def _admin_state(
         return state, _setup_reason(integration, oauth_client)[0], None
     if problem is not None:
         return state, problem, organization.reason
-    app = MCP_APPS.get(integration.mcp_app) if integration.mcp_app is not None else None
-    onyx = app is not None and uses_onyx_client(
-        app, read_oauth_client(oauth_client).client_id if oauth_client else None
+    entry = catalog_entry_of(integration)
+    onyx = entry is not None and uses_onyx_client(
+        entry, read_oauth_client(oauth_client).client_id if oauth_client else None
     )
-    if app is not None and any(
+    if entry is not None and any(
         server.enabled
-        and (product := app.product(server.product_key)) is not None
+        and (product := entry.product(server.product_key)) is not None
         and not product_allowed(product, onyx)
         for server in servers
     ):
@@ -2254,7 +2224,7 @@ def _admin_views(
     ids = [integration.id for integration in integrations]
     oauth_clients = get_oauth_clients(db_session, ids)
     servers = list_mcp_servers_by_integration(
-        [i.id for i in integrations if i.mcp_app is not None], db_session
+        [i.id for i in integrations if i.catalog_key is not None], db_session
     )
     views: list[AdminIntegration] = []
     for integration in integrations:
@@ -2288,6 +2258,7 @@ def _admin_views(
                     else None
                 ),
                 can_manage=can_manage,
+                catalog_key=integration.catalog_key,
                 can_delete=can_manage
                 and not (
                     preset_id is not None
@@ -2322,17 +2293,14 @@ def _config_view(
 ) -> IntegrationConfigView:
     if shape is IntegrationShape.MCP_SERVER:
         sign_in = load_mcp_server_config(integration, db_session).sign_in_endpoint
-        mcp_app = (
-            MCP_APPS.get(integration.mcp_app)
-            if integration.mcp_app is not None
-            else None
-        )
-        # An app whose products were never on has no server rows yet.
-        if sign_in is None and mcp_app is None:
+        entry = catalog_entry_of(integration)
+        # A catalog integration whose products were never on has no server
+        # rows yet.
+        if sign_in is None and entry is None:
             raise OnyxError(OnyxErrorCode.NOT_FOUND, "The MCP server is missing.")
         client_row = get_oauth_client(db_session, integration.id)
-        onyx = mcp_app is not None and uses_onyx_client(
-            mcp_app,
+        onyx = entry is not None and uses_onyx_client(
+            entry,
             read_oauth_client(client_row).client_id if client_row is not None else None,
         )
         loaded = {
@@ -2343,12 +2311,12 @@ def _config_view(
             server.product_key: server
             for server in list_mcp_servers(integration.id, db_session)
         }
-        products: list[McpAppProductView] = []
-        for product in mcp_app.products if mcp_app is not None else ():
+        products: list[CatalogProductView] = []
+        for product in entry.products if entry is not None else ():
             server = rows.get(product.key)
             allowed = product_allowed(product, onyx)
             products.append(
-                McpAppProductView(
+                CatalogProductView(
                     key=product.key,
                     name=product.name,
                     url=server.server_url if server is not None else product.url,
@@ -2366,7 +2334,7 @@ def _config_view(
                 )
             )
         products.extend(
-            McpAppProductView(
+            CatalogProductView(
                 key=key,
                 name=server.name,
                 url=server.server_url,
@@ -2375,14 +2343,14 @@ def _config_view(
                 reason=IntegrationStateReason.REMOVED_FROM_CATALOG,
             )
             for key, server in rows.items()
-            if key is not None and mcp_app is not None and mcp_app.product(key) is None
+            if key is not None and entry is not None and entry.product(key) is None
         )
         return McpServerConfigView(
             server_url=sign_in.url if sign_in is not None else products[0].url,
             transport=(sign_in.transport if sign_in is not None else None)
             or MCPTransport.STREAMABLE_HTTP,
             sends_chat_file_ids=sign_in is not None and sign_in.sends_chat_file_ids,
-            mcp_app=integration.mcp_app,
+            catalog_key=integration.catalog_key,
             products=products,
             uses_onyx_client=onyx,
         )
@@ -2839,9 +2807,10 @@ def _member_views(
                 service_urls=craft_service_urls(app) if app is not None else [],
                 server_url=(
                     servers[0].server_url
-                    if servers and integration.mcp_app is None
+                    if servers and integration.catalog_key is None
                     else None
                 ),
+                catalog_key=integration.catalog_key,
                 extra_server_urls=list(integration.extra_server_urls),
                 mcp_server_urls=[
                     server.server_url for server in servers if server.enabled
@@ -2912,6 +2881,7 @@ def _no_access_views(
             external_app_id=None,
             service_urls=[],
             server_url=None,
+            catalog_key=integration.catalog_key,
         )
         for integration in integrations
     ]

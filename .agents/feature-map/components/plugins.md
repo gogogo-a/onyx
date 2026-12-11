@@ -29,8 +29,8 @@ Group or user restriction needs EE.
   lists `GET /admin/integrations/requested`, from
   `integrations/plugin_needs.py:requested_servers`: the not_added needs of the
   published versions of Organization library and company marketplace plugins,
-  one row per `mcp_server_match_key`, or one row per catalog app (`mcp_app`)
-  for the servers of an app, filtered by the page search, with an
+  one row per `mcp_server_match_key`, or one row per catalog entry (`catalog_key`)
+  for the servers of the entry, filtered by the page search, with an
   Add that opens the prefilled add form, for global MANAGE_ACTIONS holders only; a server that any integration serves, also one that is Off, is not requested) (Install Setting is shown as Not
   available and locked while its `setup_reason` is set; `PUT .../availability`
   then refuses only a change that gives more access than now); a type filter and

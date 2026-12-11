@@ -1,5 +1,5 @@
 {
-  "apps": [
+  "integrations": [
     {
       "key": "google_workspace",
       "name": "Google Workspace",

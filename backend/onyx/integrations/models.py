@@ -80,7 +80,7 @@ class RequestMatch(BaseModel):
     path_prefix_length: int = 0
 
 
-# Joins the product and the tool name in the action key of an MCP app
+# Joins the product and the tool name in the action key of a catalog
 # product, such as ``gmail__search_threads``. Every LLM provider allows it in
 # a tool name, so a chat tool name needs no hash, and no product key holds it.
 MCP_PRODUCT_SEPARATOR = "__"
@@ -97,7 +97,7 @@ class McpEndpoint(BaseModel):
     transport: MCPTransport | None
     sends_chat_file_ids: bool = False
     enabled: bool = True
-    # The product of an MCP app, which starts the action keys of the server's
+    # The catalog product of the server, which starts the action keys of its
     # tools. None for a server that an admin added by URL: an action key is
     # then the tool name.
     product: str | None = None
@@ -341,13 +341,13 @@ class RequestedPlugin(BaseModel):
 
 
 class RequestedServer(BaseModel):
-    """A server that plugins need and no integration serves, or an app of the
-    catalog (``mcp_app``) for all the servers of the app that they need."""
+    """A server that plugins need and no integration serves, or a catalog
+    entry (``catalog_key``) for all the servers of the entry that they need."""
 
     name: str
     url: str
     transport: str | None
-    mcp_app: str | None = None
+    catalog_key: str | None = None
     plugins: list[RequestedPlugin]
 
 

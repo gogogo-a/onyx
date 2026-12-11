@@ -52,13 +52,13 @@ from onyx.integrations.connections import (
     mcp_sign_in_scopes,
     not_set_up_reason,
     oauth_client_configured,
-    onyx_app_of,
+    onyx_client_entry_of,
     preset_host_values,
     preset_provider_for,
     sign_in_host,
     sign_in_settings_for,
 )
-from onyx.integrations.mcp_apps import load_mcp_server_config
+from onyx.integrations.integration_catalog import load_mcp_server_config
 from onyx.integrations.models import McpEndpoint, McpServerConfig
 from onyx.integrations.presets import PRESET_OAUTH_REDIRECT_URI
 from onyx.integrations.service import manages_integration
@@ -413,10 +413,10 @@ def _start_mcp(
                 OnyxErrorCode.INVALID_INPUT,
                 "MCP OAuth discovery did not produce a redirect URI.",
             )
-        if onyx_app is not None and (
+        if onyx_entry is not None and (
             context.oauth_metadata is None
             or str(context.oauth_metadata.issuer).rstrip("/")
-            != (onyx_app.authorization_server or "").rstrip("/")
+            != (onyx_entry.authorization_server or "").rstrip("/")
         ):
             # Onyx's client secret goes only to the vendor's own server.
             raise OnyxError(
@@ -442,7 +442,7 @@ def _start_mcp(
             ),
         )
 
-    onyx_app = onyx_app_of(integration, oauth_client)
+    onyx_entry = onyx_client_entry_of(integration, oauth_client)
     integration_name = integration.name
     discovery_headers = {
         name: value
@@ -453,7 +453,7 @@ def _start_mcp(
     db_session.commit()
     # One consent covers every server that is on.
     requested_scopes = mcp_sign_in_scopes(
-        [endpoint.url for endpoint in config.enabled_endpoints], onyx_app
+        [endpoint.url for endpoint in config.enabled_endpoints], onyx_entry
     )
 
     async def discover() -> str:
@@ -463,7 +463,7 @@ def _start_mcp(
             authorization_request_handler=persist_attempt,
             requested_scopes=requested_scopes,
             allowed_scopes=(
-                onyx_app.onyx_client_scopes if onyx_app is not None else None
+                onyx_entry.onyx_client_scopes if onyx_entry is not None else None
             ),
         )
         result = await run_oauth_discovery(

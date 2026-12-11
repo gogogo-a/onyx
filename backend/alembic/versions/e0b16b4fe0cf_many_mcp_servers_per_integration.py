@@ -1,4 +1,4 @@
-"""MCP apps: many MCP servers per integration
+"""Many MCP servers per integration
 
 Revision ID: e0b16b4fe0cf
 Revises: 091ae50c8c04
@@ -6,10 +6,11 @@ Create Date: 2026-12-09 12:00:00.000000
 
 An MCP integration holds one or more mcp_server rows, one for each MCP
 endpoint. The rows share the sign-in of the integration. The link moves from
-integration.mcp_server_id to mcp_server.integration_id. An MCP app that an
-admin adds from the catalog has one row for each product:
-integration.mcp_app names the catalog app, mcp_server.product_key names the
-product, and mcp_server.enabled turns the product on or off. Each action of an MCP
+integration.mcp_server_id to mcp_server.integration_id. An integration that
+an admin sets up from the Onyx catalog has one row for each product:
+integration.catalog_key names the catalog entry, mcp_server.product_key names
+the product, and mcp_server.enabled turns the product on or off. Many
+integrations can come from one catalog entry. Each action of an MCP
 integration records the server of its tool in integration_action.mcp_server_id.
 
 The upgrade fills mcp_server.integration_id from integration.mcp_server_id,
@@ -204,7 +205,7 @@ def upgrade() -> None:
             ),
         )
         op.add_column("mcp_server", sa.Column("product_key", sa.String()))
-        op.add_column("integration", sa.Column("mcp_app", sa.String()))
+        op.add_column("integration", sa.Column("catalog_key", sa.String()))
         op.execute(
             "UPDATE mcp_server SET integration_id = integration.id "
             "FROM integration WHERE integration.mcp_server_id = mcp_server.id"
@@ -288,8 +289,8 @@ def downgrade() -> None:
             "UPDATE integration SET mcp_server_id = mcp_server.id FROM mcp_server "
             "WHERE mcp_server.integration_id = integration.id"
         )
-        # An app with no product turned on yet has no server, which the
-        # previous release cannot hold.
+        # A catalog integration with no product turned on yet has no server,
+        # which the previous release cannot hold.
         op.execute(
             "DELETE FROM integration WHERE kind = 'mcp' AND mcp_server_id IS NULL"
         )
@@ -322,7 +323,7 @@ def downgrade() -> None:
         op.drop_index(_SERVER_INTEGRATION_INDEX, table_name="mcp_server")
         op.drop_constraint(_SERVER_INTEGRATION_FK, "mcp_server", type_="foreignkey")
         op.drop_column("mcp_server", "product_key")
-        op.drop_column("integration", "mcp_app")
+        op.drop_column("integration", "catalog_key")
         op.drop_column("mcp_server", "enabled")
         op.drop_column("mcp_server", "integration_id")
 
