@@ -1,7 +1,7 @@
 """MCP apps: many MCP servers per integration
 
 Revision ID: e0b16b4fe0cf
-Revises: 7ed1733e53b3
+Revises: 091ae50c8c04
 Create Date: 2026-12-09 12:00:00.000000
 
 An MCP integration holds one or more mcp_server rows, one for each MCP
@@ -68,7 +68,7 @@ from onyx.db.engine.migration_lock_wait import with_bounded_lock_wait
 
 # revision identifiers, used by Alembic.
 revision = "e0b16b4fe0cf"
-down_revision = "7ed1733e53b3"
+down_revision = "091ae50c8c04"
 branch_labels = None
 depends_on = None
 
